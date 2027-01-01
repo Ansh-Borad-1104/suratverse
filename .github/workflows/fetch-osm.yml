@@ -1,15 +1,14 @@
 # Fetches OpenStreetMap data for Surat and commits the generated
-# public/data/surat.json back to the branch.
+# public/data/surat.json (plus a fetch.log) back to the branch.
 #
-# Triggered automatically on push to this branch (and manually via the
-# Actions tab). The script needs direct internet access to the Overpass
-# API, which GitHub-hosted runners provide.
-
-name: Fetch Surat OSM Data
-
 # Runs on every push to this branch and regenerates public/data/surat.json.
 # The output of scripts/fetch-surat-osm.js is deterministic, so if nothing
 # changed the commit step is skipped and the workflow does not loop.
+# On failure, the fetch.log is still committed so the error is visible in
+# the repo (Actions logs are not always downloadable).
+
+name: Fetch Surat OSM Data
+
 on:
   push:
     branches:
@@ -32,13 +31,16 @@ jobs:
           node-version: 22
 
       - name: Fetch map data
+        id: fetch
         run: node scripts/fetch-surat-osm.js
 
       - name: Commit generated data
+        # Always run so fetch.log is committed even if the fetch failed.
+        if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add public/data/surat.json
+          git add public/data/surat.json public/data/fetch.log
           if git diff --cached --quiet; then
             echo "No changes to commit."
           else

@@ -23,6 +23,9 @@
  *   node scripts/fetch-surat-osm.js
  *
  * Requires Node 18+ (uses the global fetch). No dependencies.
+ *
+ * A running log is written to public/data/fetch.log so the GitHub Actions
+ * workflow can surface errors even when the run fails.
  */
 
 import fs from 'node:fs'
@@ -46,10 +49,13 @@ const M_PER_DEG_LON = 111_320 * Math.cos((CENTER.lat * Math.PI) / 180)
 const OVERPASS_ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
 ]
 
-// Output file (relative to the repo root).
-const OUT_FILE = path.resolve(process.cwd(), 'public/data/surat.json')
+// Output files (relative to the repo root).
+const OUT_DIR = path.resolve(process.cwd(), 'public/data')
+const OUT_FILE = path.join(OUT_DIR, 'surat.json')
+const LOG_FILE = path.join(OUT_DIR, 'fetch.log')
 
 // Filtering / simplification thresholds.
 const MIN_BUILDING_AREA = 150 // m² — drop tiny buildings below this
@@ -67,6 +73,22 @@ const LANDMARKS = [
   { name: 'Dumas Beach', match: /dumas beach/i, fallback: [21.1148, 72.7547] },
   { name: 'ISKCON Temple', match: /iskcon|iskon temple/i, fallback: null },
 ]
+
+// ---------------------------------------------------------------------------
+// Logging
+// ---------------------------------------------------------------------------
+
+const logLines = []
+function log(msg) {
+  const line = `[${new Date().toISOString()}] ${msg}`
+  logLines.push(line)
+  console.log(line)
+}
+
+function flushLog() {
+  fs.mkdirSync(OUT_DIR, { recursive: true })
+  fs.writeFileSync(LOG_FILE, logLines.join('\n') + '\n')
+}
 
 // ---------------------------------------------------------------------------
 // Geo helpers
@@ -94,19 +116,16 @@ function simplify(points, tol) {
   if (points.length <= 2) return points.slice()
   const out = [points[0]]
   for (let i = 1; i < points.length - 1; i++) {
-    const [px, pz] = out[out.length - 1]
-    const [x, z] = points[i]
-    // Distance from point to the segment (previous kept -> current candidate).
     const [ax, az] = out[out.length - 1]
     const [bx, bz] = points[i]
     const dx = bx - ax
     const dz = bz - az
     const len2 = dx * dx + dz * dz
-    let t = len2 === 0 ? 0 : ((x - ax) * dx + (z - az) * dz) / len2
+    let t = len2 === 0 ? 0 : ((points[i][0] - ax) * dx + (points[i][1] - az) * dz) / len2
     t = Math.max(0, Math.min(1, t))
     const cx = ax + t * dx
     const cz = az + t * dz
-    if (Math.hypot(x - cx, z - cz) > tol) out.push(points[i])
+    if (Math.hypot(points[i][0] - cx, points[i][1] - cz) > tol) out.push(points[i])
   }
   out.push(points[points.length - 1])
   return out
@@ -176,27 +195,46 @@ function parseHeight(tags) {
 // Overpass API
 // ---------------------------------------------------------------------------
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
 /**
- * Run an Overpass QL query, trying each endpoint in turn.
- * Returns the parsed JSON response.
+ * Run a single Overpass QL query with retries and endpoint fallback.
+ * Returns the parsed JSON response, or throws after all attempts fail.
  */
-async function overpassQuery(query) {
+async function overpassQuery(query, label) {
+  const attempts = 3
   let lastError = null
-  for (const url of OVERPASS_ENDPOINTS) {
-    try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: 'data=' + encodeURIComponent(query),
-      })
-      if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`)
-      return await res.json()
-    } catch (err) {
-      console.warn(`  Overpass endpoint ${url} failed: ${err.message}`)
-      lastError = err
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    for (const url of OVERPASS_ENDPOINTS) {
+      try {
+        log(`  ${label}: POST ${url} (attempt ${attempt})`)
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: 'data=' + encodeURIComponent(query),
+        })
+        if (!res.ok) {
+          const body = await res.text().catch(() => '')
+          throw new Error(`HTTP ${res.status} ${body.slice(0, 200)}`)
+        }
+        const json = await res.json()
+        // Overpass can return an error object even with HTTP 200.
+        if (json.remark) throw new Error(`Overpass remark: ${json.remark}`)
+        const count = json.elements?.length ?? 0
+        log(`  ${label}: OK, ${count} elements`)
+        return json
+      } catch (err) {
+        lastError = err
+        log(`  ${label}: failed (${err.message})`)
+      }
+    }
+    // Back off before retrying.
+    if (attempt < attempts) {
+      log(`  ${label}: backing off ${attempt * 5}s before retry`)
+      await sleep(attempt * 5000)
     }
   }
-  throw new Error(`All Overpass endpoints failed. Last error: ${lastError}`)
+  throw new Error(`${label}: all attempts failed. Last error: ${lastError}`)
 }
 
 /** Build a bbox string for Overpass: (south,west,north,east). */
@@ -375,18 +413,26 @@ function processLandmarks(elements) {
 // ---------------------------------------------------------------------------
 
 async function main() {
-  console.log('Fetching OpenStreetMap data for Surat...')
-  console.log(`  BBox: (${BBOX.south}, ${BBOX.west}, ${BBOX.north}, ${BBOX.east})`)
-  console.log(`  Center: (${CENTER.lat}, ${CENTER.lon})`)
+  log('Fetching OpenStreetMap data for Surat...')
+  log(`  BBox: (${BBOX.south}, ${BBOX.west}, ${BBOX.north}, ${BBOX.east})`)
+  log(`  Center: (${CENTER.lat}, ${CENTER.lon})`)
 
-  const [waterRes, bridgesRes, roadsRes, buildingsRes, landmarksRes] =
-    await Promise.all([
-      overpassQuery(QUERIES.water),
-      overpassQuery(QUERIES.bridges),
-      overpassQuery(QUERIES.roads),
-      overpassQuery(QUERIES.buildings),
-      overpassQuery(QUERIES.landmarks),
-    ])
+  // Fetch layers sequentially with a short pause between them to be polite
+  // to the Overpass API and avoid rate limits.
+  log('Fetching water layer...')
+  const waterRes = await overpassQuery(QUERIES.water, 'water')
+
+  log('Fetching bridges layer...')
+  const bridgesRes = await overpassQuery(QUERIES.bridges, 'bridges')
+
+  log('Fetching roads layer...')
+  const roadsRes = await overpassQuery(QUERIES.roads, 'roads')
+
+  log('Fetching buildings layer...')
+  const buildingsRes = await overpassQuery(QUERIES.buildings, 'buildings')
+
+  log('Fetching landmarks layer...')
+  const landmarksRes = await overpassQuery(QUERIES.landmarks, 'landmarks')
 
   const water = processWater(waterRes.elements)
   const bridges = processBridges(bridgesRes.elements, water.lines)
@@ -411,23 +457,24 @@ async function main() {
     },
   }
 
-  // Ensure the output directory exists.
-  fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true })
+  fs.mkdirSync(OUT_DIR, { recursive: true })
   fs.writeFileSync(OUT_FILE, JSON.stringify(output))
 
-  // Report stats.
   const kb = (fs.statSync(OUT_FILE).size / 1024).toFixed(1)
-  console.log('\nDone. Map data written to', OUT_FILE)
-  console.log(`  File size: ${kb} KB`)
-  console.log(`  Water polygons: ${water.polygons.length}`)
-  console.log(`  Water lines (river centerlines): ${water.lines.length}`)
-  console.log(`  Bridges over river: ${bridges.length}`)
-  console.log(`  Roads: ${roads.length}`)
-  console.log(`  Buildings: ${buildings.length}`)
-  console.log(`  Landmarks: ${landmarks.length}`)
+  log('\nDone. Map data written to ' + OUT_FILE)
+  log(`  File size: ${kb} KB`)
+  log(`  Water polygons: ${water.polygons.length}`)
+  log(`  Water lines (river centerlines): ${water.lines.length}`)
+  log(`  Bridges over river: ${bridges.length}`)
+  log(`  Roads: ${roads.length}`)
+  log(`  Buildings: ${buildings.length}`)
+  log(`  Landmarks: ${landmarks.length}`)
 }
 
-main().catch((err) => {
-  console.error('Failed to fetch Surat OSM data:', err)
-  process.exit(1)
-})
+main()
+  .then(() => flushLog())
+  .catch((err) => {
+    log('FAILED: ' + (err?.stack || err))
+    flushLog()
+    process.exit(1)
+  })
