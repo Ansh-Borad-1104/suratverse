@@ -1,12 +1,10 @@
-// World.jsx — the base Surat world: sky, lighting, districts, river,
-// bridges and buildings. This is what the main Canvas renders.
+// World.jsx — the Surat world: sky, lighting, and the OSM-based 3D map.
 //
-// The player camera lives separately in src/player/PlayerCamera.jsx.
+// The base map (ground, Tapi River, roads, bridges, buildings, landmarks)
+// is rendered by SuratMap.jsx from OpenStreetMap data. The sky, sun and
+// orbit camera are kept from the original setup.
 
-import Districts from './Districts.jsx'
-import River from './River.jsx'
-import Bridges from './Bridges.jsx'
-import Buildings from './Buildings.jsx'
+import SuratMap from './SuratMap.jsx'
 
 export default function World() {
   return (
@@ -15,28 +13,27 @@ export default function World() {
       <color attach="background" args={['#87ceeb']} />
 
       {/* Soft fog so the distance fades gently into the sky color. */}
-      <fog attach="fog" args={['#d9e8f5', 50, 200]} />
+      <fog attach="fog" args={['#d9e8f5', 1500, 5000]} />
 
       {/* Gentle ambient light so nothing is pitch black. */}
       <ambientLight intensity={0.6} />
 
       {/* Directional sunlight with soft shadows, like a midday sun. */}
       <directionalLight
-        position={[20, 30, 10]}
-        intensity={1.5}
+        position={[20, 40, 20]}
+        intensity={1.6}
         castShadow
         shadow-mapSize={[2048, 2048]}
-        shadow-camera-left={-80}
-        shadow-camera-right={80}
-        shadow-camera-top={80}
-        shadow-camera-bottom={-80}
+        shadow-camera-left={-2500}
+        shadow-camera-right={2500}
+        shadow-camera-top={2500}
+        shadow-camera-bottom={-2500}
+        shadow-camera-near={1}
+        shadow-camera-far={8000}
       />
 
-      {/* The city itself: ground, river, bridges, buildings. */}
-      <Districts />
-      <River />
-      <Bridges />
-      <Buildings />
+      {/* The real 3D map of Surat from OpenStreetMap data. */}
+      <SuratMap />
     </>
   )
 }

@@ -33,13 +33,31 @@ npm run preview
 
 ## World
 
-The base Surat world lives in `src/world/`:
+The world is a real 3D map of Surat built from **OpenStreetMap** data, rendered by `src/world/SuratMap.jsx` and assembled in `src/world/World.jsx`:
 
-- **Tapi River** (`River.jsx`) — a curved water strip running east-west that splits the city into north and south.
-- **Bridges** (`Bridges.jsx`) — three simple bridges (west, centre, east) crossing the river.
-- **Districts** (`Districts.jsx`) — flat ground with two districts: **Athwa** on the north side and **Adajan** on the south side.
-- **Buildings** (`Buildings.jsx`) — ~180 low-poly box buildings placed in clusters for each district, drawn with instancing for performance.
+- **Ground** — a large muted-green plane.
+- **Tapi River** — water polygons plus a centerline strip, splitting the city into north and south.
+- **Roads** — flat strips for motorway / trunk / primary / secondary / tertiary roads.
+- **Bridges** — raised strips over the river.
+- **Buildings** — extruded footprints from OSM, merged into one geometry for performance.
+- **Landmarks** — marked points with labels: Surat Castle, Dutch Garden, Sarthana Nature Park, Dumas Beach, ISKCON Temple.
 - **Player camera** (`src/player/PlayerCamera.jsx`) — orbit camera: drag to orbit, scroll to zoom, right-drag to pan.
+
+Map data is stored at `public/data/surat.json` (local meters, centered on the city center). An attribution overlay credits OpenStreetMap contributors.
+
+### Regenerating the map data
+
+The map data is generated from OpenStreetMap via the Overpass API. To regenerate `public/data/surat.json`:
+
+```bash
+# Run from the project root. Requires Node 18+ (uses global fetch) and
+# internet access to the Overpass API.
+node scripts/fetch-surat-osm.js
+```
+
+This queries the Overpass API for Surat's bounding box (south 21.10, west 72.74, north 21.27, east 72.92), converts coordinates to local meters, simplifies geometry, drops tiny buildings, and writes `public/data/surat.json`. A running log is written to `public/data/fetch.log`.
+
+There is also a GitHub Actions workflow (`.github/workflows/fetch-osm.yml`) that regenerates and commits the data on push to this branch, but you can also run the script locally and commit the result.
 
 No agents, physics, or HUD yet — those come in later steps.
 
