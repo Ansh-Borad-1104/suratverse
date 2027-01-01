@@ -86,7 +86,23 @@ const TEXTURE_CONFIG = {
   bark_normal: { repeat: [1, 2] },
 }
 
+// Muted fallback colors used when an albedo texture is missing or fails to
+// load, so a broken map can never turn surfaces bright yellow or red.
+const FALLBACK_COLORS = {
+  asphalt_color: '#4c4f52',
+  concrete_color: '#9c988f',
+  brick_color: '#a46852',
+  plaster_color: '#d5cec0',
+  roof_color: '#a96348',
+  metal_color: '#7e878e',
+  grass_color: '#537a43',
+  leaf_color: '#477239',
+  bark_color: '#6b513b',
+}
+
 // Load all textures once; cache the promise so every component shares them.
+// Each texture fails independently: a missing/broken file yields null and the
+// material falls back to a plain muted color instead of blocking the scene.
 let _cachePromise = null
 export function loadTextures() {
   if (_cachePromise) return _cachePromise
@@ -103,7 +119,13 @@ export function loadTextures() {
           // Albedo / emissive are sRGB; normal / roughness / AO are linear.
           const isColor = key.endsWith('_color') || key.endsWith('_emissive')
           tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace
+          // All world geometries provide a single UV set (channel 0).
+          if (key.endsWith('_ao')) tex.channel = 0
           return [key, tex]
+        })
+        .catch((err) => {
+          console.warn('Texture failed to load, using muted fallback:', file, err)
+          return [key, null]
         })
     })
   ).then((arr) => Object.fromEntries(arr))
@@ -113,19 +135,22 @@ export function loadTextures() {
 // Attach the maps a material needs, gated by texture quality (0/1/2).
 function applyMaps(mat, tex, q, opts) {
   const { color, normal, rough, ao, emissive } = opts
-  if (color && tex[color]) mat.map = tex[color]
+  if (color) {
+    if (tex[color]) mat.map = tex[color]
+    else mat.color.set(FALLBACK_COLORS[color] || '#8e8a82')
+  }
   if (q >= 1) {
     if (normal && tex[normal]) mat.normalMap = tex[normal]
     if (rough && tex[rough]) mat.roughnessMap = tex[rough]
   }
   if (q >= 2) {
     if (ao && tex[ao]) mat.aoMap = tex[ao]
-    if (mat.aoMap) mat.aoMapIntensity = 1.0
+    if (mat.aoMap) mat.aoMapIntensity = 0.8
   }
   if (emissive && tex[emissive]) {
     mat.emissiveMap = tex[emissive]
     mat.emissive = new THREE.Color('#ffffff')
-    mat.emissiveIntensity = 0.7
+    mat.emissiveIntensity = 0.12
   }
   return mat
 }
@@ -158,12 +183,12 @@ function buildMaterials(tex, q) {
     { color: 'concrete_color', normal: 'concrete_normal', rough: 'concrete_rough', ao: 'concrete_ao' }
   )
 
-  // Building wall: brick (old city) — albedo + window emissive/normal.
+  // Building wall: brick (old city) — albedo + window emissive.
   M.brick = applyMaps(
     new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.82, metalness: 0 }),
     tex,
     q,
-    { color: 'brick_color', normal: 'window_normal', rough: 'brick_rough', ao: 'brick_ao', emissive: 'window_emissive' }
+    { color: 'brick_color', normal: 'brick_normal', rough: 'brick_rough', ao: 'brick_ao', emissive: 'window_emissive' }
   )
 
   // Building wall: plaster (Athwa / Adajan).
@@ -171,7 +196,7 @@ function buildMaterials(tex, q) {
     new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.78, metalness: 0 }),
     tex,
     q,
-    { color: 'plaster_color', normal: 'window_normal', rough: 'plaster_rough', ao: 'plaster_ao', emissive: 'window_emissive' }
+    { color: 'plaster_color', normal: 'plaster_normal', rough: 'plaster_rough', ao: 'plaster_ao', emissive: 'window_emissive' }
   )
 
   // Roof: tile.

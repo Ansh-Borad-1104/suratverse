@@ -12,6 +12,10 @@ import PlayerCamera from './player/PlayerCamera.jsx'
 import SettingsPanel from './hud/SettingsPanel.jsx'
 import { useSettings } from './store/settings.js'
 
+// Matches the sky horizon at noon (see Clouds.jsx: skyColors). Keeping the
+// renderer clear color in sync with the horizon means cyan never shows through.
+export const HORIZON_COLOR = '#bcd6f2'
+
 export default function App() {
   // Pixel ratio per quality preset (low caps at 1, medium/high allow 2).
   const dpr = useSettings((s) => s.dpr)
@@ -20,11 +24,20 @@ export default function App() {
     <>
       <Canvas
         shadows
-        // Soft (PCF) shadow filtering. The EffectComposer in World.jsx takes
-        // over tone mapping + color space, so we leave it unset here.
-        gl={{ shadowMap: { type: THREE.PCFSoftShadowMap } }}
+        // PCF shadow filtering. ACES Filmic tone mapping and sRGB output are
+        // set explicitly here; the EffectComposer in PostFX.jsx applies its
+        // own ACES pass to the final composited frame.
+        gl={{
+          shadowMap: { type: THREE.PCFShadowMap },
+          outputColorSpace: THREE.SRGBColorSpace,
+          toneMapping: THREE.ACESFilmicToneMapping,
+          toneMappingExposure: 1.0,
+        }}
+        onCreated={({ gl }) => gl.setClearColor(new THREE.Color(HORIZON_COLOR), 1)}
         dpr={dpr}
-        camera={{ position: [900, 500, 900], fov: 50 }}
+        // Street-level start over the Tapi River, with a far plane large enough
+        // for the full OSM city (~27 km) and the camera-following sky dome.
+        camera={{ position: [1569, 26, -2172], near: 1, far: 16000, fov: 55 }}
         style={{ width: '100%', height: '100%' }}
       >
         <World />

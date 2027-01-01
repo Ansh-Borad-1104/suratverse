@@ -265,7 +265,8 @@ function genConcrete() {
       // A few dark crack lines.
       const crack = fbm2(x * 0.015, y * 0.015, 61, 4)
       let c = v
-      if (crack < 0.32) c = v * 0.4
+      // Very subtle crack shading so the tiled ground stays clean.
+      if (crack < 0.32) c = v * 0.96
       const i = (y * w + x) * 4
       color[i] = color[i + 1] = color[i + 2] = c
       color[i + 3] = 255
@@ -278,7 +279,7 @@ function genConcrete() {
   // AO: darker in cracks.
   const ao = grayImage(w, h, (x, y) => {
     const crack = fbm2(x * 0.015, y * 0.015, 61, 4)
-    return 0.7 + crack * 0.3
+    return 0.94 + crack * 0.06
   })
   return { color, normal, rough, ao }
 }

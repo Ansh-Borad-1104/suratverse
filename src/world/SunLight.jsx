@@ -78,13 +78,14 @@ export default function SunLight() {
     cam.right = s
     cam.top = s
     cam.bottom = -s
-    cam.near = 1
-    cam.far = distance + 1500
+    cam.near = 10
+    cam.far = distance + 3000
     cam.updateProjectionMatrix()
 
-    // Warm light at sunrise/sunset, neutral midday.
+    // Warm light at sunrise/sunset, neutral midday. Keep intensity moderate
+    // so ACES tone mapping preserves detail in concrete and plaster.
     light.color.copy(colors.sun)
-    light.intensity = 1.8
+    light.intensity = 2.4
   })
 
   return (

@@ -43,11 +43,73 @@ function makeTreeGeometry(detailed) {
   return mergeGeometries([trunk, foliage], true)
 }
 
-// Generate candidate tree positions: along roads (offset from edges) and in
-// parks (clusters around the Sarthana / Dutch Garden landmarks).
+// Generate candidate tree positions. The river-bank belt and the park clusters
+// come first so a few of them are always rendered (see GREEN_BELT below); the
+// road-side trees fill the rest of the budget.
+// Ray-casting point-in-polygon test, used to keep trees out of the river.
+function insideRing(ring, x, z) {
+  let inside = false
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, zi] = ring[i]
+    const [xj, zj] = ring[j]
+    if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) {
+      inside = !inside
+    }
+  }
+  return inside
+}
+
 function makeTreePositions(data) {
-  const positions = []
-  const { roads, landmarks } = data.layers
+  const { roads, landmarks, water = {} } = data.layers
+  const belt = []
+  const roadside = []
+  const rings = water.polygons || []
+  const onWater = (x, z) => rings.some((ring) => ring.length > 3 && insideRing(ring, x, z))
+  const pushBelt = (x, z) => {
+    if (!onWater(x, z)) belt.push([x, z])
+  }
+
+  // Along both river banks (polygon rings and the centerline strips), offset
+  // away from the water so the Tapi reads as a green corridor.
+  const pushBank = (x, z, cx, cz) => {
+    const dx = x - cx
+    const dz = z - cz
+    const len = Math.hypot(dx, dz) || 1
+    pushBelt(x + (dx / len) * 18, z + (dz / len) * 18)
+  }
+  for (const ring of water.polygons || []) {
+    if (!ring || ring.length < 8) continue
+    let cx = 0
+    let cz = 0
+    for (const [x, z] of ring) { cx += x; cz += z }
+    cx /= ring.length
+    cz /= ring.length
+    for (let i = 0; i < ring.length; i += 3) pushBank(ring[i][0], ring[i][1], cx, cz)
+  }
+  for (const line of water.lines || []) {
+    if (!line || line.length < 2) continue
+    for (let i = 0; i < line.length; i += 2) {
+      const [x, z] = line[i]
+      const prev = line[Math.max(0, i - 1)]
+      const next = line[Math.min(line.length - 1, i + 1)]
+      const dx = next[0] - prev[0]
+      const dz = next[1] - prev[1]
+      const len = Math.hypot(dx, dz) || 1
+      // Perpendicular offsets clear of the water = the two banks.
+      pushBelt(x - (dz / len) * 30, z + (dx / len) * 30)
+      pushBelt(x + (dz / len) * 30, z - (dx / len) * 30)
+    }
+  }
+
+  // In parks: clusters around Sarthana Nature Park and Dutch Garden.
+  const parks = landmarks.filter((l) => /sarthana|dutch garden/i.test(l.name))
+  for (const park of parks) {
+    for (let i = 0; i < 22; i++) {
+      const a = (i / 22) * Math.PI * 2
+      const r = 30 + (i % 4) * 18
+      pushBelt(park.x + Math.cos(a) * r, park.z + Math.sin(a) * r)
+    }
+  }
 
   // Along roads: step along each polyline, offset perpendicular to both sides.
   for (const road of roads) {
@@ -64,24 +126,14 @@ function makeTreePositions(data) {
         const nz = dx / (len || 1)
         const mx = (prev[0] + cur[0]) / 2
         const mz = (prev[1] + cur[1]) / 2
-        positions.push([mx + nx * 3.5, mz + nz * 3.5])
-        positions.push([mx - nx * 3.5, mz - nz * 3.5])
+        roadside.push([mx + nx * 3.5, mz + nz * 3.5])
+        roadside.push([mx - nx * 3.5, mz - nz * 3.5])
       }
       prev = cur
     }
   }
 
-  // In parks: clusters around Sarthana Nature Park and Dutch Garden.
-  const parks = landmarks.filter((l) => /sarthana|dutch garden/i.test(l.name))
-  for (const park of parks) {
-    for (let i = 0; i < 22; i++) {
-      const a = (i / 22) * Math.PI * 2
-      const r = 30 + (i % 4) * 18
-      positions.push([park.x + Math.cos(a) * r, park.z + Math.sin(a) * r])
-    }
-  }
-
-  return positions
+  return { belt, roadside }
 }
 
 // Generate candidate grass positions: along roads and in parks.
@@ -178,6 +230,18 @@ function TreeLayer({ positions, materials, detailed }) {
   )
 }
 
+// Number of guaranteed river-bank / park trees.
+const GREEN_BELT = 260
+
+// Pick `count` entries spread across the whole candidate list.
+function sampleEvenly(list, count) {
+  if (!count || list.length <= count) return list
+  const out = []
+  const stride = list.length / count
+  for (let i = 0; i < count; i++) out.push(list[Math.floor(i * stride)])
+  return out
+}
+
 export default function Vegetation() {
   const [data, setData] = useState(null)
   const { ready, mats } = useMaterials()
@@ -191,8 +255,8 @@ export default function Vegetation() {
       .catch((err) => console.error('Failed to load surat.json', err))
   }, [])
 
-  const treePositions = useMemo(
-    () => (data ? makeTreePositions(data) : []),
+  const treePools = useMemo(
+    () => (data ? makeTreePositions(data) : { belt: [], roadside: [] }),
     [data]
   )
   const grassPositions = useMemo(
@@ -200,13 +264,19 @@ export default function Vegetation() {
     [data]
   )
 
-  // Slice the candidate pools to the preset density.
-  const trees = useMemo(
-    () => treePositions.slice(0, treeCount),
-    [treePositions, treeCount]
-  )
+  // Pick the preset density out of the candidate pools by even stride, not by
+  // taking the head of the list: the pool is ordered by road, so slice() only
+  // ever produced trees in one corner of the city (and dropped the river-bank
+  // belt entirely, which is appended last).
+  const trees = useMemo(() => {
+    // The river-bank / park belt is always drawn (up to GREEN_BELT entries) so
+    // greenery is visible from the water even at the low preset.
+    const belt = sampleEvenly(treePools.belt, Math.min(GREEN_BELT, treeCount))
+    const rest = sampleEvenly(treePools.roadside, Math.max(treeCount - belt.length, 0))
+    return belt.concat(rest)
+  }, [treePools, treeCount])
   const grass = useMemo(
-    () => grassPositions.slice(0, grassCount),
+    () => sampleEvenly(grassPositions, grassCount),
     [grassPositions, grassCount]
   )
 

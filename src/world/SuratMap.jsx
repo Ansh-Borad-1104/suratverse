@@ -108,23 +108,34 @@ function ribbonGeometry(points, width, y) {
 //   group 1 (walls):       uv = (x, y)
 function rewriteBuildingUVs(geo) {
   const pos = geo.attributes.position
+  const nrm = geo.attributes.normal
   const uv = new THREE.BufferAttribute(new Float32Array(pos.count * 2), 2)
   for (const group of geo.groups) {
     for (let i = group.start; i < group.start + group.count; i++) {
       const x = pos.getX(i)
       const y = pos.getY(i)
       const z = pos.getZ(i)
-      if (group.materialIndex === 0) uv.setXY(i, x, z) // roof cap
-      else uv.setXY(i, x, y) // wall
+      if (group.materialIndex === 0) {
+        uv.setXY(i, x, z) // roof cap: plan projection
+        continue
+      }
+      // Wall: project the facade texture along the dominant horizontal axis of
+      // the face normal. Using x for every wall stretched the window grid into
+      // vertical stripes on all z-facing facades.
+      const ax = nrm ? Math.abs(nrm.getX(i)) : 1
+      const az = nrm ? Math.abs(nrm.getZ(i)) : 0
+      uv.setXY(i, ax > az ? z : x, y)
     }
   }
   geo.setAttribute('uv', uv)
 }
 
 // Build a merged extruded building geometry. UVs are rewritten per group so
-// walls use (x, height) and roofs use (x, z) in meters. mergeGeometries is
-// called with useGroups=true so caps (materialIndex 0) and walls (1) stay as
-// separate material groups.
+// walls use (x, height) and roofs use (x, z) in meters. mergeGeometries with
+// useGroups=true assigns materialIndex = input index (0..N-1), which would
+// cause every building after the first two to be skipped by our 2-material
+// [roof, wall] mesh. Instead merge without groups and rebuild the caps (0)
+// and walls (1) groups from the source geometries.
 function buildingsGeometry(buildings) {
   const geos = []
   for (const b of buildings) {
@@ -137,7 +148,17 @@ function buildingsGeometry(buildings) {
     rewriteBuildingUVs(geo)
     geos.push(geo)
   }
-  return mergeGeometries(geos, true)
+  const merged = mergeGeometries(geos, false)
+  if (!merged) return null
+  merged.clearGroups()
+  let offset = 0
+  for (const g of geos) {
+    for (const grp of g.groups) {
+      merged.addGroup(offset + grp.start, grp.count, grp.materialIndex)
+    }
+    offset += g.attributes.position.count
+  }
+  return merged
 }
 
 // Split buildings into district buckets (for per-district wall materials).
@@ -232,8 +253,10 @@ export default function SuratMap() {
     const rooftop = rooftopDetails(buildings)
 
     return {
+      // Ground plane centered at y = 0 and sized to cover the full OSM map
+      // extent (~27 km x 26 km) with margin.
       ground: (() => {
-        const g = new THREE.PlaneGeometry(6000, 6000)
+        const g = new THREE.PlaneGeometry(40000, 40000)
         g.rotateX(-Math.PI / 2)
         return setMeterUVs(g)
       })(),
@@ -259,16 +282,16 @@ export default function SuratMap() {
     if (!mats) return null
     return {
       oldcity: mats.brick,
-      athwa: (() => { const m = mats.plaster.clone(); m.color.set('#e8dcc0'); return m })(),
-      adajan: (() => { const m = mats.plaster.clone(); m.color.set('#c9d2dc'); return m })(),
+      athwa: (() => { const m = mats.plaster.clone(); m.color.set('#c8b083'); return m })(),
+      adajan: (() => { const m = mats.plaster.clone(); m.color.set('#a9b2bd'); return m })(),
     }
   }, [mats])
 
   if (!data || !geometries || !mats || !wallMaterials) {
-    // Loading state: show a plain ground plane.
+    // Loading state: show a plain muted ground plane at y = 0.
     return (
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.01, 0]} receiveShadow>
-        <planeGeometry args={[6000, 6000]} />
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0]} receiveShadow>
+        <planeGeometry args={[40000, 40000]} />
         <meshStandardMaterial color="#6b8a5a" />
       </mesh>
     )
@@ -279,14 +302,14 @@ export default function SuratMap() {
 
   return (
     <group>
-      {/* Ground: large concrete plane. */}
-      <mesh geometry={ground} position={[0, -0.01, 0]} material={mats.ground} receiveShadow />
+      {/* Ground: large concrete plane at y = 0. */}
+      <mesh geometry={ground} position={[0, 0, 0]} material={mats.ground} receiveShadow />
 
       {/* Water: Tapi River (animated shader) + centerline strips. */}
       <WaterSurface geometry={waterPolygons} y={0.06} />
-      <mesh geometry={waterLines} position={[0, 0.05, 0]} receiveShadow>
-        <meshStandardMaterial color="#2f6cb0" roughness={0.2} metalness={0.1} />
-      </mesh>
+      {/* River centerline strips share the animated water shader, so the whole
+          river reads as one surface instead of a flat blue band. */}
+      <WaterSurface geometry={waterLines} y={0.05} />
 
       {/* Roads: wet asphalt, one mesh per road class. */}
       {roads.map((r) => (
@@ -297,7 +320,7 @@ export default function SuratMap() {
       <mesh geometry={bridges} material={mats.bridge} castShadow receiveShadow />
 
       {/* Buildings: one merged mesh per district, [roof, wall] material groups. */}
-      {Object.entries(buildings).map(([district, geo]) => (
+      {Object.entries(buildings).filter(([, geo]) => geo).map(([district, geo]) => (
         <mesh
           key={district}
           geometry={geo}

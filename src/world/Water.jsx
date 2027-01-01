@@ -79,6 +79,13 @@ export function WaterSurface({ geometry, y = 0.06 }) {
     mat.uniforms.uTime.value = t
     sunRef.current.copy(sunDirection(timeOfDay))
     mat.uniforms.uSunDir.value.copy(sunRef.current)
+    // Keep the reflected sky, sun glint and haze in sync with the time of day.
+    const sky = skyColors(timeOfDay)
+    mat.uniforms.uSunColor.value.copy(sky.sun)
+    mat.uniforms.uZenith.value.copy(sky.zenith)
+    mat.uniforms.uHorizon.value.copy(sky.horizon)
+    mat.uniforms.uFogColor.value.copy(sky.horizon)
+    mat.uniforms.uTimeOfDay.value = timeOfDay
     // Slowly scroll the normal map for drifting detail.
     mat.uniforms.uNormalOffset.value.set(t * 0.02, t * 0.012)
   })
@@ -100,9 +107,9 @@ export function WaterSurface({ geometry, y = 0.06 }) {
           uNormalScale: { value: 0.5 },
           uNormalOffset: { value: new THREE.Vector2(0, 0) },
           uDeepColor: { value: new THREE.Color('#1c4a7a') },
-          uFogColor: { value: new THREE.Color('#d9e8f5') },
-          uFogNear: { value: 1500 },
-          uFogFar: { value: 5000 },
+          uFogColor: { value: new THREE.Color('#bcd6f2') },
+          uFogNear: { value: 2500 },
+          uFogFar: { value: 13500 },
           uTimeOfDay: { value: timeOfDay },
         }}
         vertexShader={/* glsl */ `
