@@ -31,6 +31,18 @@ npm run build
 npm run preview
 ```
 
+## World
+
+The base Surat world lives in `src/world/`:
+
+- **Tapi River** (`River.jsx`) — a curved water strip running east-west that splits the city into north and south.
+- **Bridges** (`Bridges.jsx`) — three simple bridges (west, centre, east) crossing the river.
+- **Districts** (`Districts.jsx`) — flat ground with two districts: **Athwa** on the north side and **Adajan** on the south side.
+- **Buildings** (`Buildings.jsx`) — ~180 low-poly box buildings placed in clusters for each district, drawn with instancing for performance.
+- **Player camera** (`src/player/PlayerCamera.jsx`) — orbit camera: drag to orbit, scroll to zoom, right-drag to pan.
+
+No agents, physics, or HUD yet — those come in later steps.
+
 ## Project structure
 
 ```
