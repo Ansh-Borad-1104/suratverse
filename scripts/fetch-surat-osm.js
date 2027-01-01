@@ -113,23 +113,22 @@ function r1(n) {
 
 /**
  * Simplify a polyline / polygon using radial distance reduction: a point is
- * kept only if it is farther than `tol` meters from the line between the
- * previously kept point and itself. Simple, fast, and good enough here.
+ * kept only if it is farther than `tol` meters from the previously kept
+ * point. Simple, fast, and good enough here.
+ *
+ * Note: the last point is always kept so the outline (and closed polygons)
+ * stay intact. This must keep at least 3 points for a polygon to remain a
+ * valid (non-degenerate) shape.
  */
 function simplify(points, tol) {
   if (points.length <= 2) return points.slice()
   const out = [points[0]]
+  let prev = points[0]
   for (let i = 1; i < points.length - 1; i++) {
-    const [ax, az] = out[out.length - 1]
-    const [bx, bz] = points[i]
-    const dx = bx - ax
-    const dz = bz - az
-    const len2 = dx * dx + dz * dz
-    let t = len2 === 0 ? 0 : ((points[i][0] - ax) * dx + (points[i][1] - az) * dz) / len2
-    t = Math.max(0, Math.min(1, t))
-    const cx = ax + t * dx
-    const cz = az + t * dz
-    if (Math.hypot(points[i][0] - cx, points[i][1] - cz) > tol) out.push(points[i])
+    if (Math.hypot(points[i][0] - prev[0], points[i][1] - prev[1]) > tol) {
+      out.push(points[i])
+      prev = points[i]
+    }
   }
   out.push(points[points.length - 1])
   return out
