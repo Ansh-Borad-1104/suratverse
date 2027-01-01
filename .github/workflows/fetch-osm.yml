@@ -24,6 +24,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Full history so the workflow can push commits back cleanly.
+          fetch-depth: 0
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -31,19 +34,21 @@ jobs:
           node-version: 22
 
       - name: Fetch map data
-        id: fetch
         run: node scripts/fetch-surat-osm.js
 
       - name: Commit generated data
         # Always run so fetch.log is committed even if the fetch failed.
         if: always()
         run: |
+          set -x
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote -v
+          git status --short
           git add public/data/surat.json public/data/fetch.log
           if git diff --cached --quiet; then
             echo "No changes to commit."
-          else
-            git commit -m "Regenerate Surat OSM map data"
-            git push
+            exit 0
           fi
+          git commit -m "Regenerate Surat OSM map data"
+          git push
