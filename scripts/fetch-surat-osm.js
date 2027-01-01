@@ -394,8 +394,11 @@ async function main() {
   const buildings = processBuildings(buildingsRes.elements)
   const landmarks = processLandmarks(landmarksRes.elements)
 
+  // Note: the output is intentionally deterministic (no timestamp) so that
+  // re-running this script produces byte-identical output. This lets the
+  // "Fetch Surat OSM Data" Actions workflow commit the result without
+  // creating a loop (a re-run with no changes commits nothing).
   const output = {
-    generated: new Date().toISOString(),
     source: 'OpenStreetMap (ODbL) via Overpass API',
     center: { lat: CENTER.lat, lon: CENTER.lon },
     bbox: BBOX,
