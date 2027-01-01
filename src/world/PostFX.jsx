@@ -53,6 +53,9 @@ export default function PostFX() {
     caEnabled,
   } = useSettings()
 
+  // N8AO's `quality` prop is a string enum, not a number.
+  const aoQualityStr = ['low', 'medium', 'high'][aoQuality] || 'medium'
+
   return (
     <EffectComposer multisampling={0} enableNormalPass={false} depthBuffer>
       {/* Bloom on bright surfaces (water glint, sunlit edges). */}
@@ -74,7 +77,7 @@ export default function PostFX() {
           aoRadius={4}
           distanceFalloff={1}
           intensity={1.2}
-          quality={aoQuality}
+          quality={aoQualityStr}
           aoSamples={1}
           denoiseSamples={4}
           denoiseRadius={0.5}

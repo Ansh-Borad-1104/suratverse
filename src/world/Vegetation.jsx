@@ -19,14 +19,22 @@ import { useSettings } from '../store/settings.js'
 import { useMaterials } from './materials.js'
 import InstancedMeshFromMatrices from './InstancedMesh.jsx'
 
+// Return a non-indexed geometry (converted only if it has an index), so
+// mergeGeometries always sees compatible attributes across trunk + foliage.
+function nonIndexed(geo) {
+  return geo.index ? geo.toNonIndexed() : geo
+}
+
 // Build a tree geometry with two material groups: [trunk(bark), foliage(leaf)].
 // `detailed` picks a cone foliage; otherwise a low-poly icosahedron (LOD).
+// Both parts are non-indexed so they have compatible attributes for
+// mergeGeometries (CylinderGeometry is indexed, IcosahedronGeometry is not).
 function makeTreeGeometry(detailed) {
-  const trunk = new THREE.CylinderGeometry(0.35, 0.55, 4, 6)
+  const trunk = nonIndexed(new THREE.CylinderGeometry(0.35, 0.55, 4, 6))
   trunk.translate(0, 2, 0)
-  const foliage = detailed
-    ? new THREE.ConeGeometry(2.6, 5.5, 7)
-    : new THREE.IcosahedronGeometry(2.4, 0)
+  const foliage = nonIndexed(
+    detailed ? new THREE.ConeGeometry(2.6, 5.5, 7) : new THREE.IcosahedronGeometry(2.4, 0)
+  )
   foliage.translate(0, 6, 0)
   trunk.clearGroups()
   foliage.clearGroups()

@@ -50,6 +50,8 @@ function PointsField({
 }) {
   const matRef = useRef()
   const pointsRef = useRef()
+  // Manual elapsed-time accumulator (avoids the deprecated THREE.Clock).
+  const elapsed = useRef(0)
 
   const { positions, phases, sizes, speeds } = useMemo(() => {
     const positions = new Float32Array(count * 3)
@@ -70,7 +72,8 @@ function PointsField({
   useFrame((state) => {
     const mat = matRef.current
     if (!mat) return
-    mat.uniforms.uTime.value = state.clock.elapsedTime
+    elapsed.current += state.delta
+    mat.uniforms.uTime.value = elapsed.current
   })
 
   return (
@@ -156,7 +159,7 @@ function makeBirdGeometry() {
   // A simple low-poly bird: a cone body + two wing triangles, merged.
   // All parts must carry the same attributes (position/normal/uv) for
   // mergeGeometries to succeed, so the wings get a uv attribute too.
-  const body = new THREE.ConeGeometry(0.6, 2.2, 6)
+  const body = new THREE.ConeGeometry(0.6, 2.2, 6).toNonIndexed()
   body.rotateZ(-Math.PI / 2) // point the body along +X
   const wingGeo = (side) => {
     const g = new THREE.BufferGeometry()
@@ -176,6 +179,8 @@ function makeBirdGeometry() {
 
 function Birds({ count = 12 }) {
   const meshRef = useRef()
+  // Manual elapsed-time accumulator (avoids the deprecated THREE.Clock).
+  const elapsed = useRef(0)
   const geo = useMemo(makeBirdGeometry, [])
 
   // Precompute per-bird flight params.
@@ -195,7 +200,8 @@ function Birds({ count = 12 }) {
   useFrame((state) => {
     const mesh = meshRef.current
     if (!mesh) return
-    const t = state.clock.elapsedTime
+    elapsed.current += state.delta
+    const t = elapsed.current
     for (let i = 0; i < birds.length; i++) {
       const b = birds[i]
       b.angle += b.speed * 0.01
@@ -234,6 +240,8 @@ function SmokePlumes({ count = 48 }) {
   )
 
   const matRef = useRef()
+  // Manual elapsed-time accumulator (avoids the deprecated THREE.Clock).
+  const elapsed = useRef(0)
   // Soft sprite texture, created once (not on every render).
   const smokeTex = useMemo(makeSoftCircleTexture, [])
   const { positions, births, sizes } = useMemo(() => {
@@ -255,7 +263,8 @@ function SmokePlumes({ count = 48 }) {
   useFrame((state) => {
     const mat = matRef.current
     if (!mat) return
-    mat.uniforms.uTime.value = state.clock.elapsedTime
+    elapsed.current += state.delta
+    mat.uniforms.uTime.value = elapsed.current
   })
 
   return (

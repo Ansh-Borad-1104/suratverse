@@ -66,13 +66,16 @@ function makeNormalMap(size = 256) {
 export function WaterSurface({ geometry, y = 0.06 }) {
   const { timeOfDay } = useSettings()
   const matRef = useRef()
+  // Manual elapsed-time accumulator (avoids the deprecated THREE.Clock).
+  const elapsed = useRef(0)
   const normalMap = useMemo(() => makeNormalMap(256), [])
   const sunRef = useRef(sunDirection(timeOfDay))
 
   useFrame((state) => {
     const mat = matRef.current
     if (!mat) return
-    const t = state.clock.elapsedTime
+    elapsed.current += state.delta
+    const t = elapsed.current
     mat.uniforms.uTime.value = t
     sunRef.current.copy(sunDirection(timeOfDay))
     mat.uniforms.uSunDir.value.copy(sunRef.current)

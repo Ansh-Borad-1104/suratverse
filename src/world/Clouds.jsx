@@ -211,6 +211,8 @@ function skyShader(steps) {
 function SkyDome() {
   const { timeOfDay, cloudSteps, cloudNoiseScale, cloudTrails } = useSettings()
   const matRef = useRef()
+  // Manual elapsed-time accumulator (avoids the deprecated THREE.Clock).
+  const elapsed = useRef(0)
 
   // Rebuild the shader when the step count changes (bakes CLOUD_STEPS).
   const shader = useMemo(() => skyShader(cloudSteps), [cloudSteps])
@@ -219,7 +221,8 @@ function SkyDome() {
   useFrame((state) => {
     const mat = matRef.current
     if (!mat) return
-    mat.uniforms.uTime.value = state.clock.elapsedTime
+    elapsed.current += state.delta
+    mat.uniforms.uTime.value = elapsed.current
     const colors = skyColors(timeOfDay)
     mat.uniforms.uSunColor.value.copy(colors.sun)
     mat.uniforms.uZenith.value.copy(colors.zenith)
@@ -309,20 +312,21 @@ function makeCloudTexture(size = 256) {
 function CloudShadows() {
   const { timeOfDay } = useSettings()
   const matRef = useRef()
+  // Manual elapsed-time accumulator (avoids the deprecated THREE.Clock).
+  const elapsed = useRef(0)
   const texture = useMemo(() => makeCloudTexture(256), [])
   const sunRef = useRef(sunDirection(timeOfDay))
 
   useFrame((state) => {
     const mat = matRef.current
     if (!mat) return
-    mat.uniforms.uTime.value = state.clock.elapsedTime
+    elapsed.current += state.delta
+    const t = elapsed.current
+    mat.uniforms.uTime.value = t
     sunRef.current.copy(sunDirection(timeOfDay))
     mat.uniforms.uSunDir.value.copy(sunRef.current)
     // Slowly drift the cloud texture so shadows drift too.
-    mat.uniforms.uOffset.value.set(
-      state.clock.elapsedTime * 0.01,
-      state.clock.elapsedTime * 0.006
-    )
+    mat.uniforms.uOffset.value.set(t * 0.01, t * 0.006)
   })
 
   return (
