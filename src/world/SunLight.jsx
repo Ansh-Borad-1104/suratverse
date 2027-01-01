@@ -26,6 +26,11 @@ export default function SunLight() {
     timeOfDay,
   } = useSettings()
 
+  // The orbit controls instance (set by <OrbitControls makeDefault> in
+  // PlayerCamera). Subscribed as a hook at the top level: in R3F v8,
+  // useThree() returns state directly and useThree.getState() was removed.
+  const controls = useThree((s) => s.controls)
+
   const lightRef = useRef()
   // A dedicated target object so we can move the shadow frustum with it.
   const target = useMemo(() => new THREE.Object3D(), [])
@@ -54,8 +59,7 @@ export default function SunLight() {
   useFrame(() => {
     const light = lightRef.current
     if (!light) return
-    const { controls } = useThree.getState()
-    const tgt = controls?.target ?? new THREE.Vector3(0, 0, 0)
+    const tgt = controls && controls.target ? controls.target : new THREE.Vector3(0, 0, 0)
 
     // Sun direction + color from the current time-of-day.
     const dir = sunDirection(timeOfDay)
