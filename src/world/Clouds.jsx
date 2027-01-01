@@ -378,6 +378,7 @@ function CloudShadows() {
         transparent={true}
         depthWrite={false}
         blending={THREE.MultiplyBlending}
+        premultipliedAlpha={true}
         toneMapped={false}
       />
     </mesh>
