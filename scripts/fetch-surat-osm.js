@@ -257,9 +257,49 @@ const QUERIES = {
 
   roads: `[out:json][timeout:180];way["highway"~"^(motorway|trunk|primary|secondary|tertiary|primary_link|secondary_link|tertiary_link)$"]${bboxStr()};out geom;`,
 
-  buildings: `[out:json][timeout:300];way["building"]${bboxStr()};out geom;`,
-
+  // Buildings are fetched in a grid of sub-bboxes (see fetchBuildings) to
+  // keep each Overpass response small and fast.
   landmarks: `[out:json][timeout:60];nwr["name"~"Surat Castle|Dutch Garden|Sarthana Nature Park|Dumas Beach|ISKCON|ISKON",i]${bboxStr()};out center;`,
+}
+
+/** Build a building query for an arbitrary bbox. */
+function buildingsQueryFor(b) {
+  return `[out:json][timeout:180];way["building"](${b.south},${b.west},${b.north},${b.east});out geom;`
+}
+
+/** Split the main bbox into an N x N grid of sub-bboxes. */
+function buildGrid(n) {
+  const cells = []
+  const dLat = (BBOX.north - BBOX.south) / n
+  const dLon = (BBOX.east - BBOX.west) / n
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      cells.push({
+        south: BBOX.south + i * dLat,
+        north: BBOX.south + (i + 1) * dLat,
+        west: BBOX.west + j * dLon,
+        east: BBOX.west + (j + 1) * dLon,
+      })
+    }
+  }
+  return cells
+}
+
+/**
+ * Fetch all building ways by splitting the bbox into a grid of sub-bboxes.
+ * Each cell is a smaller, faster Overpass query; results are merged. This
+ * avoids a single oversized response for the full city.
+ */
+async function fetchBuildings() {
+  const cells = buildGrid(3) // 3x3 grid
+  const all = []
+  for (let i = 0; i < cells.length; i++) {
+    log(`  buildings cell ${i + 1}/${cells.length}...`)
+    const res = await overpassQuery(buildingsQueryFor(cells[i]), `buildings[${i}]`)
+    all.push(...res.elements)
+  }
+  log(`  buildings: ${all.length} raw elements across grid`)
+  return all
 }
 
 // ---------------------------------------------------------------------------
@@ -428,8 +468,8 @@ async function main() {
   log('Fetching roads layer...')
   const roadsRes = await overpassQuery(QUERIES.roads, 'roads')
 
-  log('Fetching buildings layer...')
-  const buildingsRes = await overpassQuery(QUERIES.buildings, 'buildings')
+  log('Fetching buildings layer (grid)...')
+  const buildingsElements = await fetchBuildings()
 
   log('Fetching landmarks layer...')
   const landmarksRes = await overpassQuery(QUERIES.landmarks, 'landmarks')
@@ -437,7 +477,7 @@ async function main() {
   const water = processWater(waterRes.elements)
   const bridges = processBridges(bridgesRes.elements, water.lines)
   const roads = processRoads(roadsRes.elements)
-  const buildings = processBuildings(buildingsRes.elements)
+  const buildings = processBuildings(buildingsElements)
   const landmarks = processLandmarks(landmarksRes.elements)
 
   // Note: the output is intentionally deterministic (no timestamp) so that

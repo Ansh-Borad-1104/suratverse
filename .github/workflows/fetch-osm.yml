@@ -18,6 +18,7 @@ on:
 
 permissions:
   contents: write
+  gists: write
 
 jobs:
   fetch-osm:
