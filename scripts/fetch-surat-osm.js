@@ -46,10 +46,14 @@ const M_PER_DEG_LAT = 111_320
 const M_PER_DEG_LON = 111_320 * Math.cos((CENTER.lat * Math.PI) / 180)
 
 // Overpass endpoints, tried in order (fallback if the first is busy).
+// Overpass endpoints, tried in order (fallback if the first is busy or
+// rate-limiting). More mirrors means less load per instance.
 const OVERPASS_ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
   'https://overpass.private.coffee/api/interpreter',
+  'https://overpass.osm.ch/api/interpreter',
+  'https://overpass.osm.jp/api/interpreter',
 ]
 
 // Output files (relative to the repo root).
@@ -200,22 +204,34 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 /**
  * Run a single Overpass QL query with retries and endpoint fallback.
  * Returns the parsed JSON response, or throws after all attempts fail.
+ *
+ * Notes on robustness:
+ *   - The `Accept: application/json` header is required by some Overpass
+ *     front-ends (overpass-api.de returns HTTP 406 without it).
+ *   - A `User-Agent` header avoids requests being rejected by proxies.
+ *   - On HTTP 429 (rate limited) we wait a long, exponentially growing
+ *     time before retrying so the mirror's rate limit can reset.
  */
 async function overpassQuery(query, label) {
-  const attempts = 3
+  const attempts = 4
   let lastError = null
+  let wasRateLimited = false
   for (let attempt = 1; attempt <= attempts; attempt++) {
     for (const url of OVERPASS_ENDPOINTS) {
       try {
         log(`  ${label}: POST ${url} (attempt ${attempt})`)
         const res = await fetch(url, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Accept: 'application/json',
+            'User-Agent': 'suratverse-osm-fetch/1.0',
+          },
           body: 'data=' + encodeURIComponent(query),
         })
         if (!res.ok) {
           const body = await res.text().catch(() => '')
-          throw new Error(`HTTP ${res.status} ${body.slice(0, 200)}`)
+          throw new Error(`HTTP ${res.status} ${body.slice(0, 120)}`)
         }
         const json = await res.json()
         // Overpass can return an error object even with HTTP 200.
@@ -225,13 +241,19 @@ async function overpassQuery(query, label) {
         return json
       } catch (err) {
         lastError = err
+        // Track rate limiting so we can back off longer.
+        if (/429/.test(err.message)) wasRateLimited = true
         log(`  ${label}: failed (${err.message})`)
       }
     }
-    // Back off before retrying.
+    // Back off before retrying. Use a long, growing wait — especially
+    // important after a 429 so the mirror's rate limit can reset.
     if (attempt < attempts) {
-      log(`  ${label}: backing off ${attempt * 5}s before retry`)
-      await sleep(attempt * 5000)
+      const wait = wasRateLimited
+        ? Math.min(120, 20 * 2 ** (attempt - 1)) // 20s, 40s, 80s
+        : 10 * 2 ** (attempt - 1) // 10s, 20s, 40s
+      log(`  ${label}: backing off ${wait}s before retry`)
+      await sleep(wait * 1000)
     }
   }
   throw new Error(`${label}: all attempts failed. Last error: ${lastError}`)
