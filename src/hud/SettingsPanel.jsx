@@ -1,15 +1,58 @@
-// SettingsPanel.jsx — a small on-screen control panel for the Surat world
-// visuals. Switches the rendering quality preset ("low", "medium", "high")
-// and scrubs the sun time-of-day (sunrise → noon → sunset) so the cinematic
-// lighting can be explored live.
+// SettingsPanel.jsx — an on-screen control panel for the Surat world
+// visuals. Switches the rendering quality preset ("low", "medium", "high"),
+// scrubs the sun time-of-day (sunrise → noon → sunset), and toggles the
+// cinematic effects (depth of field, film grain, chromatic aberration,
+// vegetation density) so the cinematic lighting can be explored live.
 //
 // The panel reads/writes the Zustand store in src/store/settings.js, which
 // every visual component subscribes to, so changes apply immediately.
 
 import { useSettings, QUALITY_PRESETS } from '../store/settings.js'
 
+// A small labeled toggle row.
+function ToggleRow({ label, value, onChange }) {
+  return (
+    <div
+      style={{
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        marginTop: 6,
+      }}
+    >
+      <span style={{ opacity: 0.85 }}>{label}</span>
+      <button
+        onClick={onChange}
+        style={{
+          padding: '2px 10px',
+          border: value ? '1px solid #3a6ea5' : '1px solid #555',
+          background: value ? '#3a6ea5' : 'transparent',
+          color: '#fff',
+          borderRadius: 4,
+          cursor: 'pointer',
+          fontSize: 11,
+          minWidth: 48,
+        }}
+      >
+        {value ? 'On' : 'Off'}
+      </button>
+    </div>
+  )
+}
+
 export default function SettingsPanel() {
-  const { preset, setPreset, timeOfDay, setTimeOfDay } = useSettings()
+  const {
+    preset,
+    setPreset,
+    timeOfDay,
+    setTimeOfDay,
+    dofEnabled,
+    toggleDOF,
+    grainEnabled,
+    toggleGrain,
+    caEnabled,
+    toggleCA,
+  } = useSettings()
 
   const timeLabel = (() => {
     if (timeOfDay < 0.15) return 'Sunrise'
@@ -32,7 +75,7 @@ export default function SettingsPanel() {
         padding: '10px 12px',
         borderRadius: 6,
         pointerEvents: 'auto',
-        minWidth: 210,
+        minWidth: 230,
       }}
     >
       <div style={{ fontWeight: 600, marginBottom: 8, fontSize: 14 }}>
@@ -90,6 +133,11 @@ export default function SettingsPanel() {
           style={{ width: '100%' }}
         />
       </div>
+
+      {/* Cinematic effect toggles (available on medium/high presets). */}
+      <ToggleRow label="Depth of field" value={dofEnabled} onChange={toggleDOF} />
+      <ToggleRow label="Film grain" value={grainEnabled} onChange={toggleGrain} />
+      <ToggleRow label="Chroma aberr." value={caEnabled} onChange={toggleCA} />
     </div>
   )
 }

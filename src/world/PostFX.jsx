@@ -1,12 +1,15 @@
 // PostFX.jsx — cinematic post-processing for the Surat world.
 //
 // Composes, in order:
-//   - Bloom        — glow on bright water reflections and sunlit edges
-//   - N8AO         — contact/ambient occlusion in alleys between buildings
-//   - Vignette     — cinematic darkening at the edges
-//   - ToneMapping  — ACES Filmic tone mapping
-//   - Color grade  — subtle brightness/contrast + saturation
-//   - SMAA         — anti-aliasing on the final image
+//   - Bloom          — glow on bright water reflections and sunlit edges
+//   - N8AO           — contact/ambient occlusion in alleys between buildings
+//   - DepthOfField   — subtle focal blur for a photographic look
+//   - ChromaticAberration — lens color fringing (cinematic)
+//   - Noise          — film grain
+//   - Vignette       — cinematic darkening at the edges
+//   - ToneMapping    — ACES Filmic tone mapping
+//   - Color grade    — subtle brightness/contrast + saturation
+//   - SMAA           — anti-aliasing on the final image
 //
 // Every heavy effect is gated by the `useSettings` store, so the "low",
 // "medium" and "high" presets (see src/store/settings.js and the HUD panel)
@@ -25,9 +28,18 @@ import {
   SMAA,
   BrightnessContrast,
   HueSaturation,
+  DepthOfField,
+  Noise,
+  ChromaticAberration,
 } from '@react-three/postprocessing'
 import { BlendFunction, ToneMappingMode, VignetteTechnique } from 'postprocessing'
+import * as THREE from 'three'
 import { useSettings } from '../store/settings.js'
+
+// Camera focus distance for DoF (world meters). The orbit camera typically
+// orbits 500-1400m out around the city center, so focusing near 1100m keeps
+// the city crisp while the very near ground and the far horizon blur gently.
+const FOCUS_DISTANCE = 1100
 
 export default function PostFX() {
   const {
@@ -36,6 +48,9 @@ export default function PostFX() {
     bloomEnabled,
     bloomIntensity,
     aaEnabled,
+    dofEnabled,
+    grainEnabled,
+    caEnabled,
   } = useSettings()
 
   return (
@@ -68,6 +83,28 @@ export default function PostFX() {
           depthAwareUpsampling
         />
       )}
+
+      {/* Depth of field — photographic focal blur. */}
+      {dofEnabled && (
+        <DepthOfField
+          focusDistance={FOCUS_DISTANCE}
+          focusRange={500}
+          bokehScale={0.3}
+        />
+      )}
+
+      {/* Chromatic aberration — lens color fringing at the edges. */}
+      {caEnabled && (
+        <ChromaticAberration
+          blendFunction={BlendFunction.NORMAL}
+          offset={new THREE.Vector2(0.0004, 0.0004)}
+          radialModulation={true}
+          modulationOffset={0.0008}
+        />
+      )}
+
+      {/* Film grain — subtle photographic texture. */}
+      {grainEnabled && <Noise premultiply blendFunction={BlendFunction.ADD} opacity={0.04} />}
 
       {/* Cinematic edge vignette. */}
       <Vignette
