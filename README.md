@@ -61,15 +61,70 @@ There is also a GitHub Actions workflow (`.github/workflows/fetch-osm.yml`) that
 
 No agents, physics, or HUD yet — those come in later steps.
 
+## Visuals
+
+The world uses real-time, cinematic rendering (React Three Fiber + three.js +
+`@react-three/postprocessing`) to give Surat a Blender-like look. The effects
+live across `src/world/` and are wired together in `src/world/World.jsx`:
+
+- **Cascaded / camera-fitted shadows** (`SunLight.jsx`) — a directional sun
+  with high-resolution shadow maps (1024–4096 by preset). The shadow camera
+  is re-centred on the orbit target every frame so detail stays crisp where
+  you're looking. Soft PCF filtering and a tuned bias avoid acne. Buildings,
+  bridges and the ground cast/receive shadows.
+- **Volumetric clouds** (`Clouds.jsx`) — a sky-dome shader that raymarches a
+  3D noise cloud layer above the city, lit by the sun and tinted by the
+  time of day. A low-resolution procedural cloud-density texture is projected
+  onto the ground along the sun direction so clouds cast slowly moving soft
+  shadows on the city.
+- **Global illumination (approximate)** — a PMREM environment built from
+  `Lightformer`s (no external HDR file) gives all surfaces indirect light,
+  plus a hemisphere light for ground bounce. N8AO adds contact shadows in
+  alleys between buildings.
+- **Bloom & post-processing** (`PostFX.jsx`) — bloom on bright water
+  reflections and sunlit edges, ACES Filmic tone mapping, a cinematic
+  vignette, subtle color grading, and SMAA anti-aliasing.
+- **Particles** (`Particles.jsx`) — GPU-point dust/pollen drifting near the
+  ground, instanced birds flying over the river, and rising rooftop smoke.
+  All use points/instancing, not thousands of meshes.
+- **Animated water** (`Water.jsx`) — the Tapi uses a custom shader with
+  vertex waves, a procedural normal map, Fresnel sky reflection and a sun
+  glint.
+
+### Quality presets
+
+A small panel (top-left of the screen, `src/hud/SettingsPanel.jsx`) lets you
+switch between three presets defined in `src/store/settings.js`. Switching
+applies immediately to shadows, clouds, AO, bloom and anti-aliasing:
+
+| Preset  | Shadow map | Clouds | N8AO        | Bloom | SMAA | DPR    |
+| ------- | ---------- | ------ | ----------- | ----- | ---- | ------ |
+| **low** | 1024       | coarse | off         | off   | off  | 1–1   |
+| **medium** | 2048   | medium | performance | on    | on   | 1–2   |
+| **high** | 4096      | fine   | high        | on    | on   | 1–2   |
+
+The panel also has a **time-of-day** slider (sunrise → noon → sunset) that
+drives the sun, cloud coloring and water glint for cinematic lighting.
+
+> Note: SSGI / baked lightmaps are not wired — this version of
+> `postprocessing` (v6) has no SSGI pass. N8AO covers the ambient-occlusion /
+> indirect-light role.
+
 ## Project structure
 
 ```
 src/
 ├── components/   # Reusable UI / 3D components
-├── world/        # World scene (sky, ground, river, buildings...)
+├── world/        # World scene (sky, clouds, sun, water, particles, map, postfx)
+│   ├── SuratMap.jsx   # OSM map (ground, river, roads, buildings, landmarks)
+│   ├── Clouds.jsx      # Volumetric cloud sky + ground cloud shadows
+│   ├── SunLight.jsx    # Directional sun with camera-fitted shadow maps
+│   ├── Water.jsx       # Animated reflective water shader
+│   ├── Particles.jsx   # Dust, birds, smoke
+│   └── PostFX.jsx      # Bloom, N8AO, vignette, tone mapping, AA
 ├── player/       # Player / camera controls
-├── store/        # Global state (zustand)
-├── hud/          # Heads-up display elements
+├── store/        # Global state (zustand): quality presets
+├── hud/          # Heads-up display elements (settings panel)
 └── agents/       # AI agents that live in the world
 ```
 
@@ -77,5 +132,6 @@ src/
 
 - React + Vite
 - three.js via React Three Fiber (`@react-three/fiber`, `@react-three/drei`)
+- Post-processing / cinematic effects via `@react-three/postprocessing` and `postprocessing`
 - Physics via `@react-three/rapier`
 - State via `zustand`

@@ -14,6 +14,7 @@ import { useEffect, useMemo, useState } from 'react'
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { Html } from '@react-three/drei'
+import { WaterSurface } from './Water.jsx'
 
 // Road widths (meters) and colors per OSM highway class.
 const ROAD_STYLE = {
@@ -165,12 +166,10 @@ export default function SuratMap() {
         <meshStandardMaterial color="#6b8a5a" />
       </mesh>
 
-      {/* Water: Tapi River polygons and centerline strips. */}
-      <mesh geometry={waterPolygons} position={[0, 0.06, 0]} receiveShadow>
-        <meshStandardMaterial color="#3a7bd5" roughness={0.15} metalness={0.1} />
-      </mesh>
-      <mesh geometry={waterLines}>
-        <meshStandardMaterial color="#3a7bd5" roughness={0.15} metalness={0.1} />
+      {/* Water: Tapi River polygons (animated shader) + centerline strips. */}
+      <WaterSurface geometry={waterPolygons} y={0.06} />
+      <mesh geometry={waterLines} position={[0, 0.05, 0]} receiveShadow>
+        <meshStandardMaterial color="#2f6cb0" roughness={0.2} metalness={0.1} />
       </mesh>
 
       {/* Roads: flat strips, one mesh per road class. */}
