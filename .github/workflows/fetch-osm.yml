@@ -4,8 +4,9 @@
 # Runs on every push to this branch and regenerates public/data/surat.json.
 # The output of scripts/fetch-surat-osm.js is deterministic, so if nothing
 # changed the commit step is skipped and the workflow does not loop.
-# On failure, the fetch.log is still committed so the error is visible in
-# the repo (Actions logs are not always downloadable).
+#
+# If the fetch fails, the fetch.log is uploaded to a GitHub gist so the
+# error can be inspected even when Actions logs are not downloadable.
 
 name: Fetch Surat OSM Data
 
@@ -34,7 +35,19 @@ jobs:
           node-version: 22
 
       - name: Fetch map data
+        id: fetch
         run: node scripts/fetch-surat-osm.js
+
+      - name: Upload log gist on failure
+        # Only runs if the fetch failed. Gists are readable via the API.
+        if: failure()
+        run: |
+          if [ -f public/data/fetch.log ]; then
+            gh gist create --file public/data/fetch.log \
+              --desc "surat osm fetch log (failed run)"
+          else
+            echo "No fetch.log found."
+          fi
 
       - name: Commit generated data
         # Always run so fetch.log is committed even if the fetch failed.
@@ -42,7 +55,8 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add public/data/surat.json public/data/fetch.log
+          # Add whatever exists under public/data (tolerant of missing files).
+          git add -A public/data/
           if git diff --cached --quiet; then
             echo "No changes to commit."
             exit 0
