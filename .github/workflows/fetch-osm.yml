@@ -40,15 +40,13 @@ jobs:
         # Always run so fetch.log is committed even if the fetch failed.
         if: always()
         run: |
-          set -x
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git remote -v
-          git status --short
           git add public/data/surat.json public/data/fetch.log
           if git diff --cached --quiet; then
             echo "No changes to commit."
             exit 0
           fi
           git commit -m "Regenerate Surat OSM map data"
-          git push
+          # Push explicitly to the triggering branch using the workflow token.
+          git push "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:"${GITHUB_REF_NAME}"
