@@ -170,13 +170,6 @@ function distToSegment(p, a, b) {
   return Math.hypot(px - (ax + t * dx), pz - (az + t * dz))
 }
 
-/** True if the polyline's first and last points are (approximately) the same. */
-function isClosed(points) {
-  const [x1, z1] = points[0]
-  const [x2, z2] = points[points.length - 1]
-  return Math.hypot(x1 - x2, z1 - z2) < 2
-}
-
 /** Clamp a number to a range. */
 function clamp(n, lo, hi) {
   return Math.max(lo, Math.min(hi, n))
@@ -355,7 +348,6 @@ function processWater(elements) {
     const raw = elementPoints(el)
     if (raw.length < 3) continue
     const tags = el.tags || {}
-    const isRiverBank = tags.waterway === 'riverbank'
     const isRiverLine = tags.waterway === 'river'
 
     if (isRiverLine) {
@@ -364,17 +356,12 @@ function processWater(elements) {
       continue
     }
 
-    // Water polygons (riverbank or natural=water).
-    let pts = raw
-    if (!isClosed(pts)) {
-      // Open water way: only keep as a line if it is a riverbank remnant.
-      if (isRiverBank) continue
-      lines.push(simplify(pts, 4).map(([x, z]) => [r1(x), r1(z)]))
-      continue
-    }
-    // Drop degenerate / tiny polygons.
-    if (polygonArea(pts) < MIN_WATER_AREA) continue
-    const simplified = simplify(pts, 4).map(([x, z]) => [r1(x), r1(z)])
+    // Water polygons (riverbank or natural=water). The shoelace area
+    // implicitly closes the outline, so we don't require the way's first
+    // and last nodes to be identical (many OSM water polygons are not
+    // node-closed). Drop degenerate / tiny polygons.
+    if (polygonArea(raw) < MIN_WATER_AREA) continue
+    const simplified = simplify(raw, 4).map(([x, z]) => [r1(x), r1(z)])
     if (simplified.length >= 3) polygons.push(simplified)
   }
   return { polygons, lines }
@@ -430,11 +417,22 @@ function processRoads(elements) {
 /** Process the buildings layer into extruded footprints. */
 function processBuildings(elements) {
   const buildings = []
+  let tooFew = 0
+  let tooSmall = 0
   for (const el of elements) {
     const raw = elementPoints(el)
-    if (raw.length < 3 || !isClosed(raw)) continue
+    if (raw.length < 3) {
+      tooFew++
+      continue
+    }
+    // The shoelace area implicitly closes the outline, so we do NOT require
+    // the way's first and last nodes to be identical. Many OSM building
+    // ways are not node-closed but still form a valid footprint.
     // Drop tiny buildings.
-    if (polygonArea(raw) < MIN_BUILDING_AREA) continue
+    if (polygonArea(raw) < MIN_BUILDING_AREA) {
+      tooSmall++
+      continue
+    }
 
     const height = r1(parseHeight(el.tags || {}))
     // Simplify, then ensure counter-clockwise winding for clean extrusion.
@@ -442,6 +440,10 @@ function processBuildings(elements) {
     const ccw = ensureCCW(simplified)
     if (ccw.length >= 3) buildings.push({ points: ccw, height })
   }
+  log(
+    `  buildings: ${elements.length} total, ${tooFew} too few points, ` +
+      `${tooSmall} too small, ${buildings.length} kept`
+  )
   return buildings
 }
 
