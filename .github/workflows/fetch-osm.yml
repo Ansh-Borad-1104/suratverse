@@ -1,0 +1,44 @@
+# Fetches OpenStreetMap data for Surat and commits the generated
+# public/data/surat.json back to the branch.
+#
+# Triggered automatically on push to this branch (and manually via the
+# Actions tab). The script needs direct internet access to the Overpass
+# API, which GitHub-hosted runners provide.
+
+name: Fetch Surat OSM Data
+
+# Runs manually from the Actions tab. Kept off `push` to avoid a loop:
+# this workflow commits the generated data back to the branch, which would
+# otherwise re-trigger it on every commit.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fetch-osm:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Fetch map data
+        run: node scripts/fetch-surat-osm.js
+
+      - name: Commit generated data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data/surat.json
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Regenerate Surat OSM map data"
+            git push
+          fi

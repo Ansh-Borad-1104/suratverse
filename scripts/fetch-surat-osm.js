@@ -1,0 +1,430 @@
+#!/usr/bin/env node
+/**
+ * fetch-surat-osm.js
+ *
+ * Downloads OpenStreetMap data for the city of Surat, India from the
+ * Overpass API and converts it into a compact local-coordinate JSON file
+ * at public/data/surat.json for the 3D map in src/world/SuratMap.jsx.
+ *
+ * Layers fetched:
+ *   - Water:      Tapi River (centerline) + riverbank / water polygons
+ *   - Bridges:    ways marked bridge=yes that cross the river
+ *   - Roads:      motorway / trunk / primary / secondary / tertiary (+ links)
+ *   - Buildings:  building footprints, height from `height` or
+ *                 `building:levels` (default 10 m)
+ *   - Landmarks:  Surat Castle, Dutch Garden, Sarthana Nature Park,
+ *                 Dumas Beach, ISKCON Temple
+ *
+ * All lat/lon coordinates are converted to local meters centered on the
+ * city center, geometry is simplified, and tiny buildings are dropped to
+ * keep the output file size reasonable.
+ *
+ * Usage:
+ *   node scripts/fetch-surat-osm.js
+ *
+ * Requires Node 18+ (uses the global fetch). No dependencies.
+ */
+
+import fs from 'node:fs'
+import path from 'node:path'
+
+// ---------------------------------------------------------------------------
+// Configuration
+// ---------------------------------------------------------------------------
+
+// Bounding box around Surat: south, west, north, east.
+const BBOX = { south: 21.10, west: 72.74, north: 21.27, east: 72.92 }
+
+// City center used as the origin (0, 0) of the local meter coordinate system.
+const CENTER = { lat: 21.1702, lon: 72.8311 }
+
+// Approximate meters per degree of latitude / longitude at the center latitude.
+const M_PER_DEG_LAT = 111_320
+const M_PER_DEG_LON = 111_320 * Math.cos((CENTER.lat * Math.PI) / 180)
+
+// Overpass endpoints, tried in order (fallback if the first is busy).
+const OVERPASS_ENDPOINTS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+]
+
+// Output file (relative to the repo root).
+const OUT_FILE = path.resolve(process.cwd(), 'public/data/surat.json')
+
+// Filtering / simplification thresholds.
+const MIN_BUILDING_AREA = 150 // m² — drop tiny buildings below this
+const MIN_WATER_AREA = 200 // m² — drop tiny water polygons
+const BRIDGE_RIVER_PROXIMITY = 100 // m — bridge must be within this of the river
+
+// Landmark definitions: canonical name, name regex to match in OSM, and an
+// optional fallback [lat, lon] used when OSM has no matching feature.
+const LANDMARKS = [
+  { name: 'Surat Castle', match: /surat castle/i, fallback: null },
+  { name: 'Dutch Garden', match: /dutch garden/i, fallback: null },
+  { name: 'Sarthana Nature Park', match: /sarthana nature park/i, fallback: null },
+  // Dumas Beach is not tagged in OSM for this area, so use an approximate
+  // location (west coast, near Dumas village).
+  { name: 'Dumas Beach', match: /dumas beach/i, fallback: [21.1148, 72.7547] },
+  { name: 'ISKCON Temple', match: /iskcon|iskon temple/i, fallback: null },
+]
+
+// ---------------------------------------------------------------------------
+// Geo helpers
+// ---------------------------------------------------------------------------
+
+/** Convert a lat/lon pair to local meters [x, z]. North becomes -z. */
+function toLocal(lat, lon) {
+  return [
+    (lon - CENTER.lon) * M_PER_DEG_LON,
+    -(lat - CENTER.lat) * M_PER_DEG_LAT,
+  ]
+}
+
+/** Round to 1 decimal place (0.1 m) to keep the file compact. */
+function r1(n) {
+  return Math.round(n * 10) / 10
+}
+
+/**
+ * Simplify a polyline / polygon using radial distance reduction: a point is
+ * kept only if it is farther than `tol` meters from the line between the
+ * previously kept point and itself. Simple, fast, and good enough here.
+ */
+function simplify(points, tol) {
+  if (points.length <= 2) return points.slice()
+  const out = [points[0]]
+  for (let i = 1; i < points.length - 1; i++) {
+    const [px, pz] = out[out.length - 1]
+    const [x, z] = points[i]
+    // Distance from point to the segment (previous kept -> current candidate).
+    const [ax, az] = out[out.length - 1]
+    const [bx, bz] = points[i]
+    const dx = bx - ax
+    const dz = bz - az
+    const len2 = dx * dx + dz * dz
+    let t = len2 === 0 ? 0 : ((x - ax) * dx + (z - az) * dz) / len2
+    t = Math.max(0, Math.min(1, t))
+    const cx = ax + t * dx
+    const cz = az + t * dz
+    if (Math.hypot(x - cx, z - cz) > tol) out.push(points[i])
+  }
+  out.push(points[points.length - 1])
+  return out
+}
+
+/** Signed area of a 2D polygon (shoelace). Positive = counter-clockwise. */
+function signedArea2D(pts) {
+  let a = 0
+  for (let i = 0; i < pts.length; i++) {
+    const [x1, y1] = pts[i]
+    const [x2, y2] = pts[(i + 1) % pts.length]
+    a += x1 * y2 - x2 * y1
+  }
+  return a / 2
+}
+
+/** Ensure a 2D polygon is counter-clockwise (for correct extrusion normals). */
+function ensureCCW(pts) {
+  return signedArea2D(pts) < 0 ? pts.slice().reverse() : pts
+}
+
+/** Absolute area of an [x, z] polygon in m². */
+function polygonArea(pts) {
+  return Math.abs(signedArea2D(pts))
+}
+
+/** Distance from point p to segment a-b in 2D. */
+function distToSegment(p, a, b) {
+  const [px, pz] = p
+  const [ax, az] = a
+  const [bx, bz] = b
+  const dx = bx - ax
+  const dz = bz - az
+  const len2 = dx * dx + dz * dz
+  if (len2 === 0) return Math.hypot(px - ax, pz - az)
+  let t = ((px - ax) * dx + (pz - az) * dz) / len2
+  t = Math.max(0, Math.min(1, t))
+  return Math.hypot(px - (ax + t * dx), pz - (az + t * dz))
+}
+
+/** True if the polyline's first and last points are (approximately) the same. */
+function isClosed(points) {
+  const [x1, z1] = points[0]
+  const [x2, z2] = points[points.length - 1]
+  return Math.hypot(x1 - x2, z1 - z2) < 2
+}
+
+/** Clamp a number to a range. */
+function clamp(n, lo, hi) {
+  return Math.max(lo, Math.min(hi, n))
+}
+
+/** Parse a building height from OSM tags (height or building:levels). */
+function parseHeight(tags) {
+  if (tags.height) {
+    const h = parseFloat(tags.height)
+    if (!Number.isNaN(h) && h > 0) return clamp(h, 3, 150)
+  }
+  if (tags['building:levels']) {
+    const l = parseFloat(tags['building:levels'])
+    if (!Number.isNaN(l) && l > 0) return clamp(l * 3.2, 3, 150)
+  }
+  return 10 // default height in meters
+}
+
+// ---------------------------------------------------------------------------
+// Overpass API
+// ---------------------------------------------------------------------------
+
+/**
+ * Run an Overpass QL query, trying each endpoint in turn.
+ * Returns the parsed JSON response.
+ */
+async function overpassQuery(query) {
+  let lastError = null
+  for (const url of OVERPASS_ENDPOINTS) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'data=' + encodeURIComponent(query),
+      })
+      if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`)
+      return await res.json()
+    } catch (err) {
+      console.warn(`  Overpass endpoint ${url} failed: ${err.message}`)
+      lastError = err
+    }
+  }
+  throw new Error(`All Overpass endpoints failed. Last error: ${lastError}`)
+}
+
+/** Build a bbox string for Overpass: (south,west,north,east). */
+function bboxStr() {
+  return `(${BBOX.south},${BBOX.west},${BBOX.north},${BBOX.east})`
+}
+
+// ---------------------------------------------------------------------------
+// Layer queries
+// ---------------------------------------------------------------------------
+
+const QUERIES = {
+  water: `[out:json][timeout:180];(
+    way["natural"="water"]${bboxStr()};
+    way["waterway"="riverbank"]${bboxStr()};
+    way["waterway"="river"]${bboxStr()};
+  );out geom;`,
+
+  bridges: `[out:json][timeout:180];way["bridge"]${bboxStr()};out geom;`,
+
+  roads: `[out:json][timeout:180];way["highway"~"^(motorway|trunk|primary|secondary|tertiary|primary_link|secondary_link|tertiary_link)$"]${bboxStr()};out geom;`,
+
+  buildings: `[out:json][timeout:300];way["building"]${bboxStr()};out geom;`,
+
+  landmarks: `[out:json][timeout:60];nwr["name"~"Surat Castle|Dutch Garden|Sarthana Nature Park|Dumas Beach|ISKCON|ISKON",i]${bboxStr()};out center;`,
+}
+
+// ---------------------------------------------------------------------------
+// Processing
+// ---------------------------------------------------------------------------
+
+/** Convert an Overpass element's geometry to local [x, z] points. */
+function elementPoints(el) {
+  return el.geometry.map((g) => toLocal(g.lat, g.lon))
+}
+
+/** Centroid of an element in local coordinates (for landmarks). */
+function elementCenter(el) {
+  if (el.type === 'node') return toLocal(el.lat, el.lon)
+  if (el.center) return toLocal(el.center.lat, el.center.lon)
+  const pts = elementPoints(el)
+  let sx = 0
+  let sz = 0
+  for (const [x, z] of pts) {
+    sx += x
+    sz += z
+  }
+  return [sx / pts.length, sz / pts.length]
+}
+
+/** Process the water layer into polygons (closed) and lines (centerlines). */
+function processWater(elements) {
+  const polygons = []
+  const lines = []
+  for (const el of elements) {
+    const raw = elementPoints(el)
+    if (raw.length < 3) continue
+    const tags = el.tags || {}
+    const isRiverBank = tags.waterway === 'riverbank'
+    const isRiverLine = tags.waterway === 'river'
+
+    if (isRiverLine) {
+      // River centerline -> render as a strip.
+      lines.push(simplify(raw, 4).map(([x, z]) => [r1(x), r1(z)]))
+      continue
+    }
+
+    // Water polygons (riverbank or natural=water).
+    let pts = raw
+    if (!isClosed(pts)) {
+      // Open water way: only keep as a line if it is a riverbank remnant.
+      if (isRiverBank) continue
+      lines.push(simplify(pts, 4).map(([x, z]) => [r1(x), r1(z)]))
+      continue
+    }
+    // Drop degenerate / tiny polygons.
+    if (polygonArea(pts) < MIN_WATER_AREA) continue
+    const simplified = simplify(pts, 4).map(([x, z]) => [r1(x), r1(z)])
+    if (simplified.length >= 3) polygons.push(simplified)
+  }
+  return { polygons, lines }
+}
+
+/** Process the bridges layer, keeping only bridges near the river. */
+function processBridges(elements, riverLines) {
+  const bridges = []
+  for (const el of elements) {
+    const raw = elementPoints(el)
+    if (raw.length < 2) continue
+
+    // Filter to bridges that cross the river. If we have no river
+    // centerline data, keep all bridges as a fallback.
+    let nearRiver = riverLines.length === 0
+    if (!nearRiver) {
+      for (const [x, z] of raw) {
+        for (const line of riverLines) {
+          for (let i = 0; i < line.length - 1; i++) {
+            if (
+              distToSegment([x, z], line[i], line[i + 1]) <
+              BRIDGE_RIVER_PROXIMITY
+            ) {
+              nearRiver = true
+              break
+            }
+          }
+          if (nearRiver) break
+        }
+        if (nearRiver) break
+      }
+    }
+    if (!nearRiver) continue
+
+    bridges.push(simplify(raw, 3).map(([x, z]) => [r1(x), r1(z)]))
+  }
+  return bridges
+}
+
+/** Process the roads layer into class-tagged polylines. */
+function processRoads(elements) {
+  const roads = []
+  for (const el of elements) {
+    const raw = elementPoints(el)
+    if (raw.length < 2) continue
+    const cls = el.tags?.highway || 'tertiary'
+    const simplified = simplify(raw, 2.5).map(([x, z]) => [r1(x), r1(z)])
+    if (simplified.length >= 2) roads.push({ class: cls, points: simplified })
+  }
+  return roads
+}
+
+/** Process the buildings layer into extruded footprints. */
+function processBuildings(elements) {
+  const buildings = []
+  for (const el of elements) {
+    const raw = elementPoints(el)
+    if (raw.length < 3 || !isClosed(raw)) continue
+    // Drop tiny buildings.
+    if (polygonArea(raw) < MIN_BUILDING_AREA) continue
+
+    const height = r1(parseHeight(el.tags || {}))
+    // Simplify, then ensure counter-clockwise winding for clean extrusion.
+    const simplified = simplify(raw, 1.5).map(([x, z]) => [r1(x), r1(z)])
+    const ccw = ensureCCW(simplified)
+    if (ccw.length >= 3) buildings.push({ points: ccw, height })
+  }
+  return buildings
+}
+
+/** Match the requested landmarks against OSM elements (with fallbacks). */
+function processLandmarks(elements) {
+  const results = []
+  for (const lm of LANDMARKS) {
+    // Find the best OSM element whose name matches the landmark regex.
+    let found = null
+    for (const el of elements) {
+      const name = el.tags?.name
+      if (name && lm.match.test(name)) {
+        found = el
+        break
+      }
+    }
+    if (found) {
+      const [x, z] = elementCenter(found)
+      results.push({ name: lm.name, x: r1(x), z: r1(z), approximate: false })
+    } else if (lm.fallback) {
+      // Not present in OSM — use the approximate location.
+      const [x, z] = toLocal(lm.fallback[0], lm.fallback[1])
+      results.push({ name: lm.name, x: r1(x), z: r1(z), approximate: true })
+    }
+  }
+  return results
+}
+
+// ---------------------------------------------------------------------------
+// Main
+// ---------------------------------------------------------------------------
+
+async function main() {
+  console.log('Fetching OpenStreetMap data for Surat...')
+  console.log(`  BBox: (${BBOX.south}, ${BBOX.west}, ${BBOX.north}, ${BBOX.east})`)
+  console.log(`  Center: (${CENTER.lat}, ${CENTER.lon})`)
+
+  const [waterRes, bridgesRes, roadsRes, buildingsRes, landmarksRes] =
+    await Promise.all([
+      overpassQuery(QUERIES.water),
+      overpassQuery(QUERIES.bridges),
+      overpassQuery(QUERIES.roads),
+      overpassQuery(QUERIES.buildings),
+      overpassQuery(QUERIES.landmarks),
+    ])
+
+  const water = processWater(waterRes.elements)
+  const bridges = processBridges(bridgesRes.elements, water.lines)
+  const roads = processRoads(roadsRes.elements)
+  const buildings = processBuildings(buildingsRes.elements)
+  const landmarks = processLandmarks(landmarksRes.elements)
+
+  const output = {
+    generated: new Date().toISOString(),
+    source: 'OpenStreetMap (ODbL) via Overpass API',
+    center: { lat: CENTER.lat, lon: CENTER.lon },
+    bbox: BBOX,
+    layers: {
+      water: water,
+      bridges: bridges,
+      roads: roads,
+      buildings: buildings,
+      landmarks: landmarks,
+    },
+  }
+
+  // Ensure the output directory exists.
+  fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true })
+  fs.writeFileSync(OUT_FILE, JSON.stringify(output))
+
+  // Report stats.
+  const kb = (fs.statSync(OUT_FILE).size / 1024).toFixed(1)
+  console.log('\nDone. Map data written to', OUT_FILE)
+  console.log(`  File size: ${kb} KB`)
+  console.log(`  Water polygons: ${water.polygons.length}`)
+  console.log(`  Water lines (river centerlines): ${water.lines.length}`)
+  console.log(`  Bridges over river: ${bridges.length}`)
+  console.log(`  Roads: ${roads.length}`)
+  console.log(`  Buildings: ${buildings.length}`)
+  console.log(`  Landmarks: ${landmarks.length}`)
+}
+
+main().catch((err) => {
+  console.error('Failed to fetch Surat OSM data:', err)
+  process.exit(1)
+})
