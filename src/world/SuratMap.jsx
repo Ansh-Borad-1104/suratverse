@@ -259,8 +259,8 @@ export default function SuratMap() {
     if (!mats) return null
     return {
       oldcity: mats.brick,
-      athwa: mats.plaster.clone().set({ color: '#e8dcc0' }), // warm cream
-      adajan: mats.plaster.clone().set({ color: '#c9d2dc' }), // cool gray-blue
+      athwa: (() => { const m = mats.plaster.clone(); m.color.set('#e8dcc0'); return m })(),
+      adajan: (() => { const m = mats.plaster.clone(); m.color.set('#c9d2dc'); return m })(),
     }
   }, [mats])
 

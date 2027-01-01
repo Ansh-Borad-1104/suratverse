@@ -233,9 +233,10 @@ function SkyDome() {
   })
 
   return (
-    <mesh ref={matRef} scale={1} frustumCulled={false} renderOrder={-1000}>
+    <mesh scale={1} frustumCulled={false} renderOrder={-1000}>
       <sphereGeometry args={[5000, 32, 16]} />
       <shaderMaterial
+        ref={matRef}
         uniforms={shader.uniforms}
         vertexShader={shader.vertexShader}
         fragmentShader={shader.fragmentShader}
