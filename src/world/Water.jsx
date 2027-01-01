@@ -1,0 +1,188 @@
+// Water.jsx — animated, reflective water for the Tapi River.
+//
+// A custom ShaderMaterial applied to the merged water-polygon geometry from
+// SuratMap. It combines:
+//   - Large-scale vertex waves (Gerstner-like sines) for the moving surface.
+//   - A procedurally generated wave normal map (canvas) for fine detail.
+//   - Fresnel-based reflection of the sky gradient.
+//   - A sun specular glint (Blinn-Phong) for sun sparkles.
+//   - Simple distance fog so the river blends into the distance.
+//
+// No external texture assets are needed — the normal map is generated on a
+// canvas at runtime.
+
+import { useMemo, useRef } from 'react'
+import * as THREE from 'three'
+import { useFrame } from '@react-three/fiber'
+import { useSettings } from '../store/settings.js'
+import { sunDirection, skyColors } from './Clouds.jsx'
+
+// Generate a tiling wave normal map on a canvas. We build a height field
+// from a few sine waves, then derive normals by finite differences and store
+// them as an RGB texture.
+function makeNormalMap(size = 256) {
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = size
+  const ctx = canvas.getContext('2d')
+  const img = ctx.createImageData(size, size)
+  const data = img.data
+
+  const heightAt = (x, y) => {
+    // A few overlapping sines for wavy detail.
+    return (
+      Math.sin(x * 0.08 + y * 0.05) * 0.6 +
+      Math.sin(x * 0.15 - y * 0.11) * 0.3 +
+      Math.sin(x * 0.04 + y * 0.13) * 0.8
+    )
+  }
+
+  const strength = 0.5
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const hl = heightAt((x - 1 + size) % size, y)
+      const hr = heightAt((x + 1) % size, y)
+      const hd = heightAt(x, (y - 1 + size) % size)
+      const hu = heightAt(x, (y + 1) % size)
+      // Normal from height gradient.
+      let nx = (hl - hr) * strength
+      let nz = (hd - hu) * strength
+      const len = Math.sqrt(nx * nx + 1 + nz * nz)
+      nx /= len
+      nz /= len
+      const idx = (y * size + x) * 4
+      // Encode normal in [0,1].
+      data[idx] = Math.floor((nx * 0.5 + 0.5) * 255)
+      data[idx + 1] = Math.floor((1.0 * 0.5 + 0.5) * 255)
+      data[idx + 2] = Math.floor((nz * 0.5 + 0.5) * 255)
+      data[idx + 3] = 255
+    }
+  }
+  ctx.putImageData(img, 0, 0)
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping
+  return tex
+}
+
+export function WaterSurface({ geometry, y = 0.06 }) {
+  const { timeOfDay } = useSettings()
+  const matRef = useRef()
+  // Manual elapsed-time accumulator (avoids the deprecated THREE.Clock).
+  const elapsed = useRef(0)
+  const normalMap = useMemo(() => makeNormalMap(256), [])
+  const sunRef = useRef(sunDirection(timeOfDay))
+
+  useFrame((state) => {
+    const mat = matRef.current
+    if (!mat) return
+    elapsed.current += state.delta
+    const t = elapsed.current
+    mat.uniforms.uTime.value = t
+    sunRef.current.copy(sunDirection(timeOfDay))
+    mat.uniforms.uSunDir.value.copy(sunRef.current)
+    // Slowly scroll the normal map for drifting detail.
+    mat.uniforms.uNormalOffset.value.set(t * 0.02, t * 0.012)
+  })
+
+  // Initial palette (updated each frame too).
+  const colors = useMemo(() => skyColors(0.5), [])
+
+  return (
+    <mesh geometry={geometry} position={[0, y, 0]}>
+      <shaderMaterial
+        ref={matRef}
+        uniforms={{
+          uTime: { value: 0 },
+          uSunDir: { value: sunDirection(timeOfDay) },
+          uSunColor: { value: colors.sun.clone() },
+          uZenith: { value: colors.zenith.clone() },
+          uHorizon: { value: colors.horizon.clone() },
+          uNormalMap: { value: normalMap },
+          uNormalScale: { value: 0.5 },
+          uNormalOffset: { value: new THREE.Vector2(0, 0) },
+          uDeepColor: { value: new THREE.Color('#1c4a7a') },
+          uFogColor: { value: new THREE.Color('#d9e8f5') },
+          uFogNear: { value: 1500 },
+          uFogFar: { value: 5000 },
+          uTimeOfDay: { value: timeOfDay },
+        }}
+        vertexShader={/* glsl */ `
+          varying vec3 vWorld;
+          varying vec3 vNormal;
+          varying vec2 vUv;
+          uniform float uTime;
+          // Gerstner-like wave displacement (large scale motion).
+          float wave(vec2 p, float t) {
+            return sin(p.x * 0.04 + t * 0.8) * 0.6
+                 + sin(p.y * 0.05 - t * 0.6) * 0.6
+                 + sin((p.x + p.y) * 0.03 + t * 0.4) * 0.4;
+          }
+          void main() {
+            vUv = uv;
+            vec3 pos = position;
+            float w = wave(pos.xz, uTime);
+            pos.y += w;
+            vec4 worldPos = modelMatrix * vec4(pos, 1.0);
+            vWorld = worldPos.xyz;
+            // Approximate normal from the wave gradient.
+            float e = 0.6;
+            float wx = wave(pos.xz + vec2(e, 0.0), uTime);
+            float wz = wave(pos.xz + vec2(0.0, e), uTime);
+            vec3 n = normalize(vec3(-(wx - w) / e, 1.0, -(wz - w) / e));
+            vNormal = normalize(normalMatrix * n);
+            gl_Position = projectionMatrix * viewMatrix * worldPos;
+          }
+        `}
+        fragmentShader={/* glsl */ `
+          varying vec3 vWorld;
+          varying vec3 vNormal;
+          varying vec2 vUv;
+          uniform float uTime;
+          uniform vec3 uSunDir;
+          uniform vec3 uSunColor;
+          uniform vec3 uZenith;
+          uniform vec3 uHorizon;
+          uniform sampler2D uNormalMap;
+          uniform float uNormalScale;
+          uniform vec2 uNormalOffset;
+          uniform vec3 uDeepColor;
+          uniform vec3 uFogColor;
+          uniform float uFogNear;
+          uniform float uFogFar;
+          uniform float uTimeOfDay;
+
+          void main() {
+            // Sample fine normal detail and perturb the surface normal.
+            vec2 uv = vWorld.xz * 0.02 + uNormalOffset;
+            vec3 nMap = texture2D(uNormalMap, uv).xyz * 2.0 - 1.0;
+            vec3 n = normalize(vNormal + vec3(nMap.x, 0.0, nMap.z) * uNormalScale);
+
+            vec3 viewDir = normalize(cameraPosition - vWorld);
+            float fres = pow(1.0 - max(dot(viewDir, n), 0.0), 4.0);
+            fres = clamp(fres, 0.0, 1.0);
+
+            // Sky reflection: gradient by the reflected ray's elevation.
+            vec3 refl = reflect(-viewDir, n);
+            float reflElev = clamp(refl.y * 0.5 + 0.5, 0.0, 1.0);
+            vec3 skyRefl = mix(uHorizon, uZenith, pow(reflElev, 0.6));
+
+            // Deep water color vs. reflected sky by fresnel.
+            vec3 water = mix(uDeepColor, skyRefl, fres);
+
+            // Sun glint (Blinn-Phong).
+            vec3 h = normalize(uSunDir + viewDir);
+            float spec = pow(max(dot(n, h), 0.0), 120.0);
+            water += uSunColor * spec * 1.5;
+
+            // Distance fog.
+            float fog = smoothstep(uFogNear, uFogFar, length(cameraPosition - vWorld));
+            water = mix(water, uFogColor, fog);
+
+            gl_FragColor = vec4(water, 1.0);
+          }
+        `}
+        side={THREE.DoubleSide}
+        toneMapped={false}
+      />
+    </mesh>
+  )
+}

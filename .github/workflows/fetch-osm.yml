@@ -1,0 +1,46 @@
+# Fetches OpenStreetMap data for Surat and commits the generated
+# public/data/surat.json (plus a fetch.log) back to the branch.
+#
+# Runs on every push to this branch and regenerates public/data/surat.json.
+# The output of scripts/fetch-surat-osm.js is deterministic, so if nothing
+# changed the commit step is skipped and the workflow does not loop.
+
+name: Fetch Surat OSM Data
+
+on:
+  push:
+    branches:
+      - arena/85228e7a-suratverse
+
+permissions:
+  contents: write
+
+jobs:
+  fetch-osm:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Fetch map data
+        run: node scripts/fetch-surat-osm.js
+
+      - name: Commit generated data
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data/
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+          git commit -m "Regenerate Surat OSM map data"
+          git push
