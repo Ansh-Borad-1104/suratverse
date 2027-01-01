@@ -43,8 +43,8 @@ export const QUALITY_PRESETS = {
     grainEnabled: false,
     caEnabled: false,
     aaEnabled: false,
-    treeCount: 220,
-    grassCount: 500,
+    treeCount: 2500,
+    grassCount: 1200,
     dpr: [1, 1],
   },
   medium: {
@@ -67,8 +67,8 @@ export const QUALITY_PRESETS = {
     grainEnabled: true,
     caEnabled: false,
     aaEnabled: true,
-    treeCount: 420,
-    grassCount: 900,
+    treeCount: 5000,
+    grassCount: 2200,
     dpr: [1, 2],
   },
   high: {
@@ -91,8 +91,8 @@ export const QUALITY_PRESETS = {
     grainEnabled: true,
     caEnabled: true,
     aaEnabled: true,
-    treeCount: 900,
-    grassCount: 1800,
+    treeCount: 9000,
+    grassCount: 4000,
     dpr: [1, 2],
   },
 }

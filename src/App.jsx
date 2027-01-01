@@ -35,9 +35,10 @@ export default function App() {
         }}
         onCreated={({ gl }) => gl.setClearColor(new THREE.Color(HORIZON_COLOR), 1)}
         dpr={dpr}
-        // Street-level start over the Tapi River, with a far plane large enough
-        // for the full OSM city (~27 km) and the camera-following sky dome.
-        camera={{ position: [1569, 26, -2172], near: 1, far: 16000, fov: 55 }}
+        // Start 45 m above the Tapi, just off the south bank, looking across
+        // the water at the dense riverside old city. The far plane is large
+        // enough for the full OSM city (~27 km) and the camera-following dome.
+        camera={{ position: [-1512, 42, -3077], near: 1, far: 16000, fov: 55 }}
         style={{ width: '100%', height: '100%' }}
       >
         <World />

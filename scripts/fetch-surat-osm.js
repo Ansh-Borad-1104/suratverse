@@ -63,6 +63,7 @@ const LOG_FILE = path.join(OUT_DIR, 'fetch.log')
 
 // Filtering / simplification thresholds.
 const MIN_BUILDING_AREA = 150 // m² — drop tiny buildings below this
+const MIN_LANDUSE_AREA = 1200 // m² — drop tiny green patches below this
 const MIN_WATER_AREA = 200 // m² — drop tiny water polygons
 const BRIDGE_RIVER_PROXIMITY = 100 // m — bridge must be within this of the river
 
@@ -263,8 +264,19 @@ function bboxStr() {
 const QUERIES = {
   water: `[out:json][timeout:180];(
     way["natural"="water"]${bboxStr()};
+    way["water"="river"]${bboxStr()};
     way["waterway"="riverbank"]${bboxStr()};
     way["waterway"="river"]${bboxStr()};
+    relation["natural"="water"]${bboxStr()};
+  );out geom;`,
+
+  // Parks, gardens and open land: these drive the green areas in the world.
+  landuse: `[out:json][timeout:180];(
+    way["leisure"~"^(park|garden|nature_reserve|pitch|recreation_ground)$"]${bboxStr()};
+    way["landuse"~"^(grass|meadow|farmland|forest|recreation_ground|village_green)$"]${bboxStr()};
+    way["natural"~"^(wood|scrub|grassland|heath)$"]${bboxStr()};
+    relation["leisure"="park"]${bboxStr()};
+    relation["landuse"~"^(grass|meadow|farmland|forest)$"]${bboxStr()};
   );out geom;`,
 
   bridges: `[out:json][timeout:180];way["bridge"]${bboxStr()};out geom;`,
@@ -364,6 +376,30 @@ function processWater(elements) {
     if (simplified.length >= 3) polygons.push(simplified)
   }
   return { polygons, lines }
+}
+
+/**
+ * Process the landuse layer into park / field polygons.
+ * Parks (leisure=park|garden|nature_reserve, natural=wood) are kept separate
+ * from open land (grass, meadow, farmland, forest) so the renderer can treat
+ * them differently.
+ */
+function processLanduse(elements) {
+  const parks = []
+  const fields = []
+  for (const el of elements) {
+    const raw = elementPoints(el)
+    if (raw.length < 3) continue
+    if (polygonArea(raw) < MIN_LANDUSE_AREA) continue
+    const tags = el.tags || {}
+    const kind = tags.leisure || tags.natural === 'wood' ? 'park' : 'field'
+    const simplified = simplify(raw, 5).map(([x, z]) => [r1(x), r1(z)])
+    if (simplified.length < 3) continue
+    const area = { points: simplified, kind }
+    if (tags.name) area.name = tags.name
+    ;(kind === 'park' ? parks : fields).push(area)
+  }
+  return parks.concat(fields)
 }
 
 /** Process the bridges layer, keeping only bridges near the river. */
@@ -494,6 +530,9 @@ async function main() {
   log('Fetching buildings layer (grid)...')
   const buildingsElements = await fetchBuildings()
 
+  log('Fetching landuse layer...')
+  const landuseRes = await overpassQuery(QUERIES.landuse, 'landuse')
+
   log('Fetching landmarks layer...')
   const landmarksRes = await overpassQuery(QUERIES.landmarks, 'landmarks')
 
@@ -501,6 +540,7 @@ async function main() {
   const bridges = processBridges(bridgesRes.elements, water.lines)
   const roads = processRoads(roadsRes.elements)
   const buildings = processBuildings(buildingsElements)
+  const landuse = processLanduse(landuseRes.elements)
   const landmarks = processLandmarks(landmarksRes.elements)
 
   // Note: the output is intentionally deterministic (no timestamp) so that
@@ -516,6 +556,7 @@ async function main() {
       bridges: bridges,
       roads: roads,
       buildings: buildings,
+      landuse: landuse,
       landmarks: landmarks,
     },
   }
@@ -531,6 +572,7 @@ async function main() {
   log(`  Bridges over river: ${bridges.length}`)
   log(`  Roads: ${roads.length}`)
   log(`  Buildings: ${buildings.length}`)
+  log(`  Landuse areas: ${landuse.length} (parks + open land)`)
   log(`  Landmarks: ${landmarks.length}`)
 }
 

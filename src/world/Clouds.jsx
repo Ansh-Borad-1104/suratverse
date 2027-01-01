@@ -319,7 +319,7 @@ function CloudShadows() {
   })
 
   return (
-    <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.35, 0]} receiveShadow>
+    <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]} receiveShadow>
       <planeGeometry args={[40000, 40000]} />
       <shaderMaterial
         ref={matRef}
@@ -330,7 +330,7 @@ function CloudShadows() {
           uOffset: { value: new THREE.Vector2(0, 0) },
           uCloudSize: { value: 6000 },
           uCloudHeight: { value: 2600 },
-          uShadowStrength: { value: 0.22 },
+          uShadowStrength: { value: 0.15 },
         }}
         vertexShader={/* glsl */ `
           varying vec3 vWorld;

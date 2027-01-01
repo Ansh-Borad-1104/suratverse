@@ -18,6 +18,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { useSettings } from '../store/settings.js'
 import { useMaterials } from './materials.js'
 import InstancedMeshFromMatrices from './InstancedMesh.jsx'
+import { resolveLanduse, mulberry32 } from './landuse.js'
 
 // Return a non-indexed geometry (converted only if it has an index), so
 // mergeGeometries always sees compatible attributes across trunk + foliage.
@@ -59,8 +60,8 @@ function insideRing(ring, x, z) {
   return inside
 }
 
-function makeTreePositions(data) {
-  const { roads, landmarks, water = {} } = data.layers
+function makeTreePositions(data, landuse) {
+  const { roads, water = {} } = data.layers
   const belt = []
   const roadside = []
   const rings = water.polygons || []
@@ -87,47 +88,90 @@ function makeTreePositions(data) {
     for (let i = 0; i < ring.length; i += 3) pushBank(ring[i][0], ring[i][1], cx, cz)
   }
   for (const line of water.lines || []) {
-    if (!line || line.length < 2) continue
-    for (let i = 0; i < line.length; i += 2) {
+    if (!line || line.length < 3) continue
+    // Only real rivers get a planted bank: short drains and canals are mapped
+    // through the middle of built-up blocks, where trees would grow in the
+    // road. Rivers are the long centrelines (the Tapi is >15 km in one way).
+    let length = 0
+    for (let i = 1; i < line.length; i++) {
+      length += Math.hypot(line[i][0] - line[i - 1][0], line[i][1] - line[i - 1][1])
+    }
+    if (length < 4000) continue
+    for (let i = 0; i < line.length; i += 1) {
       const [x, z] = line[i]
       const prev = line[Math.max(0, i - 1)]
       const next = line[Math.min(line.length - 1, i + 1)]
       const dx = next[0] - prev[0]
       const dz = next[1] - prev[1]
       const len = Math.hypot(dx, dz) || 1
-      // Perpendicular offsets clear of the water = the two banks.
-      pushBelt(x - (dz / len) * 30, z + (dx / len) * 30)
-      pushBelt(x + (dz / len) * 30, z - (dx / len) * 30)
+      // Perpendicular offsets on both banks: a row at the water's edge and a
+      // second row further back, so the Tapi reads as a green corridor.
+      for (const off of [108, 124, 140, 156, 172]) {
+        pushBelt(x - (dz / len) * off, z + (dx / len) * off)
+        pushBelt(x + (dz / len) * off, z - (dx / len) * off)
+      }
     }
   }
 
-  // In parks: clusters around Sarthana Nature Park and Dutch Garden.
-  const parks = landmarks.filter((l) => /sarthana|dutch garden/i.test(l.name))
-  for (const park of parks) {
-    for (let i = 0; i < 22; i++) {
-      const a = (i / 22) * Math.PI * 2
-      const r = 30 + (i % 4) * 18
-      pushBelt(park.x + Math.cos(a) * r, park.z + Math.sin(a) * r)
+  // Parks and open fields from the landuse layer (OSM where available,
+  // derived approximations otherwise): scattered clusters of trees.
+  const rand = mulberry32(4241)
+  for (const park of landuse.parks) {
+    const ring = park.points
+    let cx = 0
+    let cz = 0
+    let maxR = 0
+    for (const [x, z] of ring) {
+      cx += x
+      cz += z
+    }
+    cx /= ring.length
+    cz /= ring.length
+    for (const [x, z] of ring) maxR = Math.max(maxR, Math.hypot(x - cx, z - cz))
+    const count = Math.min(90, Math.max(14, Math.round(maxR / 4)))
+    for (let i = 0; i < count; i++) {
+      const a = rand() * Math.PI * 2
+      const r = Math.sqrt(rand()) * maxR * 0.85
+      pushBelt(cx + Math.cos(a) * r, cz + Math.sin(a) * r)
+    }
+  }
+  for (const field of landuse.fields) {
+    const ring = field.points
+    let cx = 0
+    let cz = 0
+    for (const [x, z] of ring) {
+      cx += x
+      cz += z
+    }
+    cx /= ring.length
+    cz /= ring.length
+    // A few scattered trees / hedgerow clumps per field.
+    for (let i = 0; i < 4; i++) {
+      pushBelt(cx + (rand() - 0.5) * 180, cz + (rand() - 0.5) * 180)
     }
   }
 
   // Along roads: step along each polyline, offset perpendicular to both sides.
+  // Major roads get a street-tree every ~18 m, lanes every ~40 m.
+  const MAJOR = /motorway|trunk|primary|secondary/
   for (const road of roads) {
     const pts = road.points
     if (pts.length < 2) continue
+    const step = MAJOR.test(road.class || '') ? 18 : 40
     let prev = pts[0]
     for (let i = 1; i < pts.length; i++) {
       const cur = pts[i]
       const dx = cur[0] - prev[0]
       const dz = cur[1] - prev[1]
       const len = Math.hypot(dx, dz)
-      if (len > 28) {
+      if (len > 18 && (len > step || MAJOR.test(road.class || ''))) {
         const nx = -dz / (len || 1)
         const nz = dx / (len || 1)
         const mx = (prev[0] + cur[0]) / 2
         const mz = (prev[1] + cur[1]) / 2
-        roadside.push([mx + nx * 3.5, mz + nz * 3.5])
-        roadside.push([mx - nx * 3.5, mz - nz * 3.5])
+        const off = 7
+        roadside.push([mx + nx * off, mz + nz * off])
+        roadside.push([mx - nx * off, mz - nz * off])
       }
       prev = cur
     }
@@ -185,7 +229,7 @@ function TreeLayer({ positions, materials, detailed }) {
     () =>
       positions.map((p, i) => ({
         pos: new THREE.Vector3(p[0], 0, p[1]),
-        scale: 0.8 + (i % 5) * 0.12,
+        scale: 1.1 + (i % 5) * 0.18,
         phase: i * 0.7,
         speed: 0.6 + (i % 4) * 0.2,
       })),
@@ -198,8 +242,9 @@ function TreeLayer({ positions, materials, detailed }) {
     const mesh = meshRef.current
     if (!mesh || trees.length === 0) return
     const camPos = camera.position
-    // LOD threshold: detailed layer for near trees, simple layer for far.
-    const threshold = detailed ? 900 : 1400
+    // Detailed foliage close to the camera, cheap foliage beyond it. The two
+    // layers must meet exactly, otherwise trees in the gap disappear.
+    const threshold = 1100
     let idx = 0
     for (let i = 0; i < trees.length; i++) {
       const t = trees[i]
@@ -231,7 +276,7 @@ function TreeLayer({ positions, materials, detailed }) {
 }
 
 // Number of guaranteed river-bank / park trees.
-const GREEN_BELT = 260
+const GREEN_BELT = 2600
 
 // Pick `count` entries spread across the whole candidate list.
 function sampleEvenly(list, count) {
@@ -255,9 +300,13 @@ export default function Vegetation() {
       .catch((err) => console.error('Failed to load surat.json', err))
   }, [])
 
-  const treePools = useMemo(
-    () => (data ? makeTreePositions(data) : { belt: [], roadside: [] }),
+  const landuse = useMemo(
+    () => (data ? resolveLanduse(data) : { parks: [], fields: [] }),
     [data]
+  )
+  const treePools = useMemo(
+    () => (data ? makeTreePositions(data, landuse) : { belt: [], roadside: [] }),
+    [data, landuse]
   )
   const grassPositions = useMemo(
     () => (data ? makeGrassPositions(data) : []),

@@ -43,9 +43,10 @@ export default function World() {
 
   return (
     <>
-      {/* Background & fog match the sky horizon color. */}
+      {/* Background matches the sky horizon. Fog starts far away and ramps
+          slowly, so only the far edge of the city picks up a light haze. */}
       <color attach="background" args={[skyCol]} />
-      <fog attach="fog" args={[skyCol, 2500, 13500]} />
+      <fog attach="fog" args={[skyCol, 7000, 24000]} />
 
       {/* Sky dome with raymarched volumetric clouds + moving ground shadows. */}
       <Clouds />

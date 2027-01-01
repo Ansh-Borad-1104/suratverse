@@ -286,8 +286,8 @@ function genConcrete() {
 
 function genBrick() {
   const w = RES, h = RES
-  const bh = 32 // brick height (px)
-  const bw = 64 // brick width
+  const bh = 20 // brick height (px)
+  const bw = 40 // brick width
   const gap = 3 // mortar gap
   const color = newImage(w, h)
   const height = newImage(w, h)
@@ -328,7 +328,55 @@ function genBrick() {
     const inMortar = bx < gap || by < gap
     return inMortar ? 0.6 : 0.95
   })
+  punchWindows(color, { seed: 401, glass: [52, 58, 66], litChance: 0.08 })
   return { color, normal, rough, ao }
+}
+
+// Punch a window grid into a facade albedo so walls show storeys and windows
+// from a distance (the emissive window map adds the night glow).
+//
+// The facade albedo tiles every 10 m (repeat 0.1 in materials.js), so three
+// cells per tile put one window every ~3.3 m — a believable storey rhythm.
+// Windows are drawn narrow and only slightly darker than the wall: from 200 m
+// a high-contrast grid reads as a checkerboard, which is what we are avoiding.
+function punchWindows(color, { seed = 311, glass = [92, 102, 116], litChance = 0.07 } = {}) {
+  const w = RES, h = RES
+  const cell = Math.max(48, Math.round(RES / 3))
+  const padX = Math.round(cell * 0.3)
+  const padY = Math.round(cell * 0.24)
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const cx = wrap(x, cell)
+      const cy = wrap(y, cell)
+      const i = (y * w + x) * 4
+
+      // Faint slab line at the top of every storey.
+      if (cy < 2) {
+        color[i] *= 0.9
+        color[i + 1] *= 0.9
+        color[i + 2] *= 0.9
+        continue
+      }
+
+      const inWindow = cx > padX && cx < cell - padX && cy > padY && cy < cell - padY
+      if (!inWindow) continue
+
+      const lit = vnoise2(Math.floor(x / cell) * 7, Math.floor(y / cell) * 7, seed)
+      if (lit < litChance) {
+        // A few warm, lit windows.
+        color[i] = Math.min(255, 226)
+        color[i + 1] = Math.min(255, 198)
+        color[i + 2] = Math.min(255, 150)
+      } else {
+        // Cool glass, blended ~55% into the wall so it stays subtle.
+        const g = 0.8 + vnoise2(x * 0.3, y * 0.3, seed + 5) * 0.35
+        color[i] = Math.min(255, glass[0] * g * 0.55 + color[i] * 0.5)
+        color[i + 1] = Math.min(255, glass[1] * g * 0.55 + color[i + 1] * 0.5)
+        color[i + 2] = Math.min(255, glass[2] * g * 0.55 + color[i + 2] * 0.5)
+      }
+    }
+  }
+  return color
 }
 
 function genPlaster() {
@@ -348,6 +396,7 @@ function genPlaster() {
   const normal = normalMapFromHeight(w, h, height, 0.8)
   const rough = grayImage(w, h, (x, y) => 0.7 + fbm2(x * 0.1, y * 0.1, 141, 3) * 0.15)
   const ao = grayImage(w, h, (x, y) => 0.85 + fbm2(x * 0.05, y * 0.05, 151, 3) * 0.12)
+  punchWindows(color, { seed: 311 })
   return { color, normal, rough, ao }
 }
 
@@ -466,6 +515,31 @@ function genGrass() {
   return { color, normal, rough }
 }
 
+// Dry earth: the city floor between buildings. Warm tan with soft patches of
+// darker, damper soil and fine grain, so the ground never reads as grey slab.
+function genEarth() {
+  const w = RES, h = RES
+  const color = newImage(w, h)
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const patch = fbm2(x * 0.012, y * 0.012, 271, 4)
+      const grain = fbm2(x * 0.12, y * 0.12, 281, 3)
+      const speck = fbm2(x * 0.5, y * 0.5, 291, 2)
+      const v = 0.62 + patch * 0.22 + grain * 0.1 + speck * 0.06
+      const i = (y * w + x) * 4
+      color[i] = Math.min(255, v * 232)
+      color[i + 1] = Math.min(255, v * 208)
+      color[i + 2] = Math.min(255, v * 172)
+      color[i + 3] = 255
+    }
+  }
+  const height = (x, y) =>
+    0.5 + fbm2(x * 0.02, y * 0.02, 301, 4) * 0.25 + fbm2(x * 0.2, y * 0.2, 302, 2) * 0.1
+  const normal = normalMapFromHeight(w, h, height, 0.7)
+  const rough = grayImage(w, h, (x, y) => 0.9 + fbm2(x * 0.05, y * 0.05, 311, 2) * 0.08)
+  return { color, normal, rough }
+}
+
 function genLeaf() {
   const w = RES, h = RES
   const color = newImage(w, h)
@@ -523,6 +597,7 @@ const set = [
   ['roof', genRoof()],
   ['metal', genMetal()],
   ['window', genWindow()],
+  ['earth', genEarth()],
   ['grass', genGrass()],
   ['leaf', genLeaf()],
   ['bark', genBark()],

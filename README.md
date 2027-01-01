@@ -35,16 +35,18 @@ npm run preview
 
 The world is a real 3D map of Surat built from **OpenStreetMap** data, rendered by `src/world/SuratMap.jsx` and assembled in `src/world/World.jsx`:
 
-- **Ground** — a large concrete plane with a world-space UV map.
-- **Tapi River** — water polygons plus a centerline strip, splitting the city into north and south.
-- **Roads** — flat asphalt strips for motorway / trunk / primary / secondary / tertiary roads.
-- **Bridges** — raised concrete strips over the river.
-- **Buildings** — extruded footprints from OSM, split into districts (old city = brick, Athwa / Adajan = plaster), with tile roofs, window grids and rooftop water tanks / AC units.
-- **Vegetation** — instanced trees (with wind sway and distance LOD) along roads and in parks, plus instanced grass tufts.
-- **Landmarks** — marked points with labels: Surat Castle, Dutch Garden, Sarthana Nature Park, Dumas Beach, ISKCON Temple.
-- **Player camera** (`src/player/PlayerCamera.jsx`) — orbit camera: drag to orbit, scroll to zoom, right-drag to pan.
+- **Ground** — dry tan / olive land. A dedicated procedural earth albedo (normal + roughness) tiled at ~50 m, so the land between buildings reads as compacted earth rather than a grey slab.
+- **Tapi River** — 22 OSM water centrelines plus 33 water polygons. Each centreline is classified from its surroundings (`classifyWaterLine`): lines with a wide building-free corridor become rivers (up to 190 m wide, e.g. the Tapi) and anything tighter becomes a canal (~56 m). Water is buffered as triangle strips (`riverStrip`) — buffering a curvy centreline into a ring and running earcut on it produced empty geometry — and sits **below** the land (water at y = 0.35, banks sloping down 2.2 m), with sloped earth banks, Fresnel sky reflection, ripple normals and a sun glint.
+- **Roads** — asphalt strips with real per-class widths: motorway 18 m, trunk 15 m, primary 12 m, secondary 9 m, tertiary 6.5 m, links 5–6 m. Motorways, trunks, primaries and secondaries get dashed white lane markings (`makeLaneTexture`, occlusion-free overlay at y = 0.14).
+- **Bridges** — raised concrete strips over the river (139 of them).
+- **Buildings** — all **13,803** OSM footprints are extruded (no area filter at render time). Heights use the OSM `height` tag where present and a 3.6 m-per-storey estimate otherwise (2–6 storeys, +35 % within 900 m of the river, so the riverside old city is taller and denser). Facades are split into five tints (brick / ochre / sand / cool / rose) with a punched window grid in the albedo, tiled roofs, and instanced rooftop water tanks and AC units.
+- **Land use** — parks, gardens and open fields come from `src/world/landuse.js`. `surat.json` predates the `landuse` query, so the app falls back to parks derived from the real OSM landmark coordinates (Sarthana Nature Park, Dutch Garden) plus open-field patches on building-free grid cells. Every fallback polygon is flagged `approximate: true`; re-running the fetch script (which now queries `leisure=park|garden|nature_reserve` and `landuse=grass|meadow|farmland|forest`) replaces them with exact OSM polygons. Parks are green, fields a drier olive.
+- **Vegetation** — instanced trees with wind sway and distance LOD along river banks (three rows), major roads and inside parks, plus instanced grass. Density: 2,500 / 5,000 / 9,000 trees and 1,200 / 2,200 / 4,000 grass tufts for the low / medium / high presets.
+- **Landmarks** — marked points with labels: Surat Castle, Dutch Garden, Sarthana Nature Park, Dumas Beach, ISKCON Temple (`*` marks an approximate position).
+- **Atmosphere** — light haze only near the horizon (fog 7 km → 24 km); the cloud-shadow plane sits just above the ground plane so it no longer darkens the water.
+- **Player camera** (`src/player/PlayerCamera.jsx`) — orbit camera starting 42 m above the Tapi, just off the west bank, looking across the water at the riverside old city. Drag to orbit, scroll to zoom, right-drag to pan.
 
-Map data is stored at `public/data/surat.json` (local meters, centered on the city center). An attribution overlay credits OpenStreetMap contributors.
+Map data is stored at `public/data/surat.json` (local meters, centered on the city center): **13,803 buildings, 3,651 roads, 55 water features (33 polygons + 22 centrelines), 139 bridges and 5 landmarks**, of which 6,999 buildings lie within 900 m of the river. An attribution overlay credits OpenStreetMap contributors.
 
 ### Regenerating the map data
 
@@ -56,7 +58,7 @@ The map data is generated from OpenStreetMap via the Overpass API. To regenerate
 node scripts/fetch-surat-osm.js
 ```
 
-This queries the Overpass API for Surat's bounding box (south 21.10, west 72.74, north 21.27, east 72.92), converts coordinates to local meters, simplifies geometry, drops tiny buildings, and writes `public/data/surat.json`. A running log is written to `public/data/fetch.log`.
+This queries the Overpass API for Surat's bounding box (south 21.10, west 72.74, north 21.27, east 72.92) — water (rivers, riverbanks, lakes), bridges, roads, buildings, land use (parks, gardens, meadows, farmland, forest) and landmarks — converts coordinates to local meters, simplifies geometry, drops tiny buildings, and writes `public/data/surat.json`. A running log is written to `public/data/fetch.log`.
 
 There is also a GitHub Actions workflow (`.github/workflows/fetch-osm.yml`) that regenerates and commits the data on push to this branch, but you can also run the script locally and commit the result.
 
@@ -71,9 +73,9 @@ node scripts/make-textures.js          # 512px
 node scripts/make-textures.js --res 1024
 ```
 
-It writes 31 PNG maps to `public/textures/`: asphalt, concrete, brick, plaster,
-roof, metal (color + normal + roughness), AO maps, a window emissive/normal
-grid, grass, leaf (RGBA alpha blobs) and bark.
+It writes 34 PNG maps to `public/textures/`: asphalt, concrete, earth, brick,
+plaster, roof, metal (color + normal + roughness), AO maps, a window
+emissive/normal grid, grass, leaf (RGBA alpha blobs) and bark.
 
 No agents, physics, or HUD yet — those come in later steps.
 
@@ -115,9 +117,10 @@ in `src/world/World.jsx`:
 - **Particles** (`Particles.jsx`) — GPU-point dust/pollen drifting near the
   ground, instanced birds flying over the river, and rising rooftop smoke.
   All use points/instancing, not thousands of meshes.
-- **Animated water** (`Water.jsx`) — the Tapi uses a custom shader with
-  vertex waves, a procedural normal map, Fresnel sky reflection and a sun
-  glint.
+- **Animated water** (`Water.jsx`) — the Tapi and its canals use a custom
+  shader: a procedural normal map at two scales for ripples, Fresnel sky
+  reflection (capped so the river keeps its blue-green colour at grazing
+  angles), ripple shading and a sun glint.
 
 ### Quality presets
 
