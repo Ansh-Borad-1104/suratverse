@@ -80,9 +80,11 @@ const TEXTURE_CONFIG = {
   // Window grid: ~3 m horizontal spacing, ~3.2 m (one floor) vertical.
   window_emissive: { repeat: [0.031, 0.029] },
   window_normal: { repeat: [0.031, 0.029] },
-  earth_color: { repeat: [0.02, 0.02] },
-  earth_normal: { repeat: [0.02, 0.02] },
-  earth_rough: { repeat: [0.02, 0.02] },
+  // UVs are in world metres: 0.07 = one tile every ~14 m, fine enough to read
+  // as gravel/dirt underfoot without obvious tiling.
+  earth_color: { repeat: [0.07, 0.07] },
+  earth_normal: { repeat: [0.07, 0.07] },
+  earth_rough: { repeat: [0.07, 0.07] },
   grass_color: { repeat: [1, 1] },
   grass_normal: { repeat: [1, 1] },
   grass_rough: { repeat: [1, 1] },
@@ -127,13 +129,33 @@ function makeLaneTexture() {
 // Load all textures once; cache the promise so every component shares them.
 // Each texture fails independently: a missing/broken file yields null and the
 // material falls back to a plain muted color instead of blocking the scene.
+// Albedos that also exist at 2K (generated locally with
+// `node scripts/make-textures.js --hi`). On the high preset these are loaded
+// from /textures/2k; if that folder has not been generated the loader quietly
+// falls back to the 1K file, so the repo stays small by default.
+const HI_ALBEDOS = new Set([
+  'asphalt_color',
+  'brick_color',
+  'plaster_color',
+  'roof_color',
+])
+
 let _cachePromise = null
-export function loadTextures() {
-  if (_cachePromise) return _cachePromise
-  _cachePromise = Promise.all(
+export function loadTextures(textureSize = 1024) {
+  const cacheKey = textureSize >= 2048 ? 'hi' : 'lo'
+  if (_cachePromise && _cachePromise.key === cacheKey) return _cachePromise.promise
+  const loader = new THREE.TextureLoader()
+  const promise = Promise.all(
     Object.entries(TEXTURE_FILES).map(([key, file]) => {
-      return new THREE.TextureLoader()
-        .loadAsync('/textures/' + file)
+      const hi = textureSize >= 2048 && HI_ALBEDOS.has(key)
+      const url = hi ? '/textures/2k/' + file : '/textures/' + file
+      const load = () =>
+        loader.loadAsync(url).catch((err) => {
+          if (!hi) throw err
+          // 2K set not generated: fall back to the 1K albedo.
+          return loader.loadAsync('/textures/' + file)
+        })
+      return load()
         .then((tex) => {
           tex.wrapS = tex.wrapT = THREE.RepeatWrapping
           tex.anisotropy = 8
@@ -153,12 +175,15 @@ export function loadTextures() {
         })
     })
   ).then((arr) => Object.fromEntries(arr))
-  return _cachePromise
+  _cachePromise = { key: cacheKey, promise }
+  return promise
 }
 
 // Attach the maps a material needs, gated by texture quality (0/1/2).
 function applyMaps(mat, tex, q, opts) {
-  const { color, normal, rough, ao, emissive } = opts
+  const { color, normal, rough, ao, emissive, env } = opts
+  // How strongly the image-based lighting (sky + ground bounce) is reflected.
+  mat.envMapIntensity = env ?? 1
   if (color) {
     if (tex[color]) mat.map = tex[color]
     else mat.color.set(FALLBACK_COLORS[color] || '#8e8a82')
@@ -188,31 +213,33 @@ function buildMaterials(tex, q) {
     new THREE.MeshStandardMaterial({ color: '#8d9094', roughness: 0.72, metalness: 0.05 }),
     tex,
     q,
-    { color: 'asphalt_color', normal: 'asphalt_normal', rough: 'asphalt_rough' }
+    { color: 'asphalt_color', normal: 'asphalt_normal', rough: 'asphalt_rough', env: 0.9 }
   )
 
   // Ground: dry land — the concrete albedo tinted to a muted tan so the city
   // floor reads as earth/concrete rather than a blue-grey slab.
   M.ground = applyMaps(
-    new THREE.MeshStandardMaterial({ color: '#d8c8a8', roughness: 0.97, metalness: 0 }),
+    new THREE.MeshStandardMaterial({ color: '#ddc9a2', roughness: 0.95, metalness: 0 }),
     tex,
     q,
-    { color: 'earth_color', normal: 'earth_normal', rough: 'earth_rough' }
+    { color: 'earth_color', normal: 'earth_normal', rough: 'earth_rough', env: 0.85 }
   )
 
   // River banks: damp earth / sand along the water's edge.
+  // Damp sand/silt at the water's edge: earth maps, darker and wetter than the
+  // dry ground so the shoreline reads as a separate material.
   M.bank = applyMaps(
-    new THREE.MeshStandardMaterial({ color: '#a89272', roughness: 0.98, metalness: 0 }),
+    new THREE.MeshStandardMaterial({ color: '#8a7551', roughness: 0.82, metalness: 0 }),
     tex,
     q,
-    { color: 'concrete_color', normal: 'concrete_normal', rough: 'concrete_rough' }
+    { color: 'earth_color', normal: 'earth_normal', rough: 'earth_rough', env: 0.9 }
   )
 
   // Parks, gardens and open fields: grass at a coarser world scale.
   M.park = new THREE.MeshStandardMaterial({ color: '#8faa63', roughness: 0.95, metalness: 0 })
   // Open fields / farmland: dry olive, so green marks parks rather than the
   // whole countryside.
-  M.field = new THREE.MeshStandardMaterial({ color: '#9a9a6a', roughness: 0.98, metalness: 0 })
+  M.field = new THREE.MeshStandardMaterial({ color: '#a8a672', roughness: 0.98, metalness: 0 })
   if (tex.grass_color) {
     const parkMap = tex.grass_color.clone()
     parkMap.repeat.set(0.06, 0.06)
@@ -255,7 +282,7 @@ function buildMaterials(tex, q) {
     new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.82, metalness: 0 }),
     tex,
     q,
-    { color: 'brick_color', normal: 'brick_normal', rough: 'brick_rough', ao: 'brick_ao', emissive: 'window_emissive' }
+    { color: 'brick_color', normal: 'brick_normal', rough: 'brick_rough', ao: 'brick_ao', emissive: 'window_emissive', env: 0.75 }
   )
 
   // Building wall: plaster (Athwa / Adajan).
@@ -263,7 +290,7 @@ function buildMaterials(tex, q) {
     new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.78, metalness: 0 }),
     tex,
     q,
-    { color: 'plaster_color', normal: 'plaster_normal', rough: 'plaster_rough', ao: 'plaster_ao', emissive: 'window_emissive' }
+    { color: 'plaster_color', normal: 'plaster_normal', rough: 'plaster_rough', ao: 'plaster_ao', emissive: 'window_emissive', env: 0.8 }
   )
 
   // Roof: tile.
@@ -271,7 +298,7 @@ function buildMaterials(tex, q) {
     new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.8, metalness: 0 }),
     tex,
     q,
-    { color: 'roof_color', normal: 'roof_normal', rough: 'roof_rough', ao: 'roof_ao' }
+    { color: 'roof_color', normal: 'roof_normal', rough: 'roof_rough', ao: 'roof_ao', env: 0.9 }
   )
 
   // Painted metal (bridge rails, rooftop units, etc.).
@@ -279,7 +306,7 @@ function buildMaterials(tex, q) {
     new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.4, metalness: 0.8 }),
     tex,
     q,
-    { color: 'metal_color', normal: 'metal_normal', rough: 'metal_rough' }
+    { color: 'metal_color', normal: 'metal_normal', rough: 'metal_rough', env: 1.4 }
   )
 
   // Vegetation.
@@ -300,13 +327,13 @@ function buildMaterials(tex, q) {
     }),
     tex,
     q,
-    { color: 'leaf_color', normal: 'leaf_normal' }
+    { color: 'leaf_color', normal: 'leaf_normal', env: 0.6 }
   )
   M.bark = applyMaps(
     new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9, metalness: 0 }),
     tex,
     q,
-    { color: 'bark_color', normal: 'bark_normal' }
+    { color: 'bark_color', normal: 'bark_normal', env: 0.5 }
   )
 
   return M
@@ -315,15 +342,16 @@ function buildMaterials(tex, q) {
 // React hook: loads textures and builds materials for the current preset.
 export function useMaterials() {
   const [tex, setTex] = useState(null)
+  const textureSize = useSettings((s) => s.textureSize)
   useEffect(() => {
     let alive = true
-    loadTextures().then((t) => {
+    loadTextures(textureSize).then((t) => {
       if (alive) setTex(t)
     })
     return () => {
       alive = false
     }
-  }, [])
+  }, [textureSize])
   const textureQuality = useSettings((s) => s.textureQuality)
   const mats = useMemo(() => (tex ? buildMaterials(tex, textureQuality) : null), [tex, textureQuality])
   return { ready: !!tex, mats }

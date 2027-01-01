@@ -10,12 +10,14 @@
 //   - Post-processing (PostFX.jsx): bloom, N8AO, DoF, grain, CA, vignette,
 //     ACES tone mapping, color grading, SMAA
 
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import * as THREE from 'three'
 import { useThree } from '@react-three/fiber'
 import { Environment, Lightformer } from '@react-three/drei'
 import SuratMap from './SuratMap.jsx'
-import Clouds, { skyColors } from './Clouds.jsx'
+import PhysicsLayer from './Physics.jsx'
+import { sunDisc } from './sunDisc.js'
+import Clouds, { skyColors, sunDirection } from './Clouds.jsx'
 import Particles from './Particles.jsx'
 import PostFX from './PostFX.jsx'
 import SunLight from './SunLight.jsx'
@@ -25,6 +27,8 @@ import { useSettings } from '../store/settings.js'
 export default function World() {
   const timeOfDay = useSettings((s) => s.timeOfDay)
   const giEnabled = useSettings((s) => s.giEnabled)
+  const godRays = useSettings((s) => s.godRays)
+  const sunRef = useRef()
   const { gl } = useThree()
 
   // Sky/ground bounce colors for the environment + hemisphere, tinted by time.
@@ -44,9 +48,10 @@ export default function World() {
   return (
     <>
       {/* Background matches the sky horizon. Fog starts far away and ramps
-          slowly, so only the far edge of the city picks up a light haze. */}
+          slowly, so the far end of the city picks up real aerial perspective
+          while the street the player stands in stays crisp. */}
       <color attach="background" args={[skyCol]} />
-      <fog attach="fog" args={[skyCol, 7000, 24000]} />
+      <fog attach="fog" args={[skyCol, 500, 11000]} />
 
       {/* Sky dome with raymarched volumetric clouds + moving ground shadows. */}
       <Clouds />
@@ -94,8 +99,60 @@ export default function World() {
       {/* Realistic vegetation: trees + grass. */}
       <Vegetation />
 
+      {/* Light-probe global illumination (high preset): a spherical-harmonics
+          probe built from the sky and ground bounce colours, so diffuse light
+          arrives from above and bounces back off the ground. Three's LightProbe
+          is the cheapest real GI primitive and needs no extra render pass. */}
+      {giEnabled && <SkyLightProbe sky={skyCol} ground={groundCol} />}
+
+      {/* Sun billboard: the anchor mesh the god-ray pass projects from. Only
+          rendered when god rays are on, and sized so it never reads as a disc
+          in the sky at street level. */}
+      {godRays && (
+        <mesh
+          ref={(m) => {
+            sunRef.current = m
+            sunDisc.mesh = m
+          }}
+          position={sunDirection(timeOfDay).clone().multiplyScalar(9000)}
+        >
+          <sphereGeometry args={[420, 16, 12]} />
+          <meshBasicMaterial color={colors.sun} toneMapped={false} fog={false} />
+        </mesh>
+      )}
+
+      {/* Rapier physics: gravity, terrain heightfield, building cuboids and the
+          falling test props. */}
+      <PhysicsLayer />
+
       {/* Cinematic post-processing. */}
       <PostFX />
     </>
   )
+}
+
+/**
+ * SkyLightProbe — spherical-harmonics ambient probe built from the sky and
+ * ground colours. L0 carries the average radiance (ambient fill); the L1 band
+ * carries the vertical gradient, which is what makes overhangs and the
+ * undersides of trees pick up ground bounce instead of going flat black.
+ */
+function SkyLightProbe({ sky, ground }) {
+  const sh = useMemo(() => {
+    const skyC = new THREE.Color(sky)
+    const groundC = new THREE.Color(ground)
+    const arr = new Float32Array(27)
+    // L0 (band 0): averaged sky/ground radiance.
+    const l0 = skyC.clone().multiplyScalar(0.62).add(groundC.clone().multiplyScalar(0.38))
+    arr[0] = l0.r
+    arr[1] = l0.g
+    arr[2] = l0.b
+    // L1 (band 1, Y axis): sky above minus ground below.
+    const dy = skyC.clone().sub(groundC).multiplyScalar(0.32)
+    arr[6] = dy.r
+    arr[7] = dy.g
+    arr[8] = dy.b
+    return arr
+  }, [sky, ground])
+  return <lightProbe args={[sh]} intensity={1.35} />
 }

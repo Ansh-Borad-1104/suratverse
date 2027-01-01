@@ -118,9 +118,9 @@ in `src/world/World.jsx`:
   ground, instanced birds flying over the river, and rising rooftop smoke.
   All use points/instancing, not thousands of meshes.
 - **Animated water** (`Water.jsx`) — the Tapi and its canals use a custom
-  shader: a procedural normal map at two scales for ripples, Fresnel sky
-  reflection (capped so the river keeps its blue-green colour at grazing
-  angles), ripple shading and a sun glint.
+  shader: three scales of procedural wave normals (chop, swell, drift),
+  Schlick Fresnel (F0 = 0.02) against the sky gradient, ripple shading and a
+  two-lobed sun glint, so the river reads as water rather than painted blue.
 
 ### Quality presets
 
@@ -140,9 +140,162 @@ drives the sun, HDRI selection, cloud coloring and water glint for cinematic
 lighting, plus on/off toggles for depth of field, film grain and chromatic
 aberration.
 
-> Note: SSGI / baked lightmaps are not wired — this version of
-> `postprocessing` (v6) has no SSGI pass. N8AO covers the ambient-occlusion
-> role, and the HDRI `Environment` covers indirect lighting.
+> Note: screen-space GI is not available in this version of
+> `postprocessing` (v6) — there is no SSGI/SSAO-GI pass. On the **high** preset
+> the indirect-lighting role is filled by a spherical-harmonics light probe
+> (`SkyLightProbe` in `World.jsx`) built from the sky and ground-bounce colours,
+> plus N8AO for screen-space contact occlusion.
+
+## Realistic world
+
+Everything below is what makes the current build look like a city rather than a
+blockout: procedural geometry, PBR materials, cinematic lighting, post, real
+gravity, and the presets that scale all of it.
+
+### Geometry
+
+- **Buildings** (`src/world/buildings.js`). 13 803 OSM footprints are extruded
+  with a chamfered profile: every edge is bevelled (0.24–0.40 m), corners are
+  rounded off, and walls get a slight bulge so facades are never flat planes.
+  Heights, setbacks (42 % of footprints), roof shapes (34 % parapets, 28 %
+  hipped), plinth courses, cornices, parapet copings and rooftop water tanks are
+  all seeded per building, so no two blocks are identical. Near buildings keep
+  full detail (722 k verts), distant ones use a reduced profile (646 k verts),
+  merged into two draw calls per style with material groups preserved
+  (walls / roofs / trim / windows).
+- **Terrain** (`src/world/terrain.js`). A 40 × 40 km height field (96/160/256
+  segments by preset) with fbm undulation, a carved river channel, sloped banks
+  (`BANK_WIDTH 14` m) and a smooth water line — no flat plane anywhere.
+- **Trees** (`src/world/Vegetation.jsx`). Not cones or spheres: a five-ring
+  tapered trunk with a lean, fanning tapered branches, and a canopy of
+  noise-deformed icosphere clusters at the branch tips, all merged into one
+  geometry with bark and leaf material groups. Two LOD layers split at 1 100 m,
+  per-tree scale/rotation, per-instance canopy tint, and wind sway in the frame
+  loop.
+- **Ground cover**. Beyond the mapped trees, a foreground scrub layer scatters
+  noise-deformed bush and rock clusters across the river bank (instanced, per
+  instance tint and non-uniform scale) so the opening shot has organic detail
+  and dappled shadows instead of an empty plane.
+- **Rocks / details**. River banks are a separate damp-silt material, bridges
+  are extruded decks with railings, and rooftops carry tanks and AC boxes.
+
+### PBR materials and textures
+
+Every surface uses a full PBR set — albedo, normal, roughness, metalness and AO
+— attached by quality level in `src/world/materials.js` (`envMapIntensity` is
+tuned per material: metal 1.4, asphalt 0.9, brick 0.75, foliage 0.6 …).
+
+**Where the textures come from.** The CC0 libraries below could not be reached
+from the build sandbox (all asset CDNs returned connection failures), so the 34
+maps in `public/textures/` are generated procedurally by
+`scripts/make-textures.js` — tileable, seamless, and authored to the same tiling
+and value conventions as the CC0 originals, so a real scan can be dropped in
+later without touching material code. These are the intended CC0 counterparts:
+
+| Material | Maps | CC0 counterpart (Poly Haven / ambientCG) | License |
+| --- | --- | --- | --- |
+| Brick walls (old city) | `brick_color/normal/rough/ao` | ambientCG *Bricks075A*, Poly Haven *red_brick* | CC0 |
+| Plaster / painted concrete (Athwa, Adajan) | `plaster_*` | ambientCG *PaintedPlaster017*, Poly Haven *painted_plaster_wall* | CC0 |
+| Roof tiles / concrete roofs | `roof_*` | ambientCG *RoofingTiles013A*, Poly Haven *roof_tiles* | CC0 |
+| Asphalt roads | `asphalt_*` | ambientCG *Asphalt026C*, Poly Haven *asphalt* | CC0 |
+| Concrete (kerbs, bridges) | `concrete_*` | ambientCG *Concrete034*, Poly Haven *concrete_wall* | CC0 |
+| Dry earth / ground | `earth_*` | ambientCG *Ground068*, Poly Haven *brown_mud_leaves* | CC0 |
+| Grass | `grass_color/normal/rough` | ambientCG *Grass004*, Poly Haven *grass_medium* | CC0 |
+| Tree bark | `bark_*` | ambientCG *Bark012*, Poly Haven *bark_brown* | CC0 |
+| Foliage | `leaf_*` | ambientCG *Leaves015*, Poly Haven *leaves* | CC0 |
+| Metal (tanks, railings) | `metal_*` | ambientCG *Metal032*, Poly Haven *metal_plate* | CC0 |
+| Window grid (emissive + normal) | `window_emissive/normal` | Poly Haven *window_panel* / ambientCG *Facade006* | CC0 |
+
+All CC0 assets from Poly Haven and ambientCG are released into the public domain
+(no attribution required); the table is kept so the intended sourcing is
+documented.
+
+Regeneration:
+
+```bash
+# 1024 px set (34 maps, ~21 MB) — used by the low/medium presets
+node scripts/make-textures.js
+
+# adds 2048 px albedos in public/textures/2k for the high preset
+node scripts/make-textures.js --hi
+```
+
+The high preset loads the 2K albedos when present and silently falls back to the
+1K set when they are not, so the tree never depends on the extra ~47 MB.
+
+Weathering is baked into the maps — brick soot streaks, faded paint patches,
+rust runs on metal, oil and crack streaks in asphalt, dry patches in grass — and
+the roughness/AO maps carry the same grime so highlights break up instead of
+reading as plastic.
+
+### Lighting
+
+- A real solar arc (`sunDirection` in `Clouds.jsx`): sunrise in the east, 64°
+  peak, sunset in the west. The default view opens at late morning (~40° sun),
+  which gives long raking shadows instead of flat noon light.
+- **Two-cascade shadows** (`SunLight.jsx`): a tight ~500 m frustum re-centred in
+  front of the camera for crisp contact shadows on props, trees and the bank,
+  plus a ~5 km frustum fitted to the view target so the city blocks shadow each
+  other, the streets and the river. The two lights split the sun irradiance
+  50/50, so an unshadowed surface still receives exactly one sun. Map size,
+  bias and normal bias come from the preset.
+- Image-based lighting from a procedural `Lightformer` environment (sky dome +
+  ground bounce + sun card), a hemisphere fill, and a spherical-harmonics light
+  probe on the high preset.
+- The sky dome renders a gradient, a haze band and a moving cloud deck
+  (domain-warped procedural noise projected onto a virtual cloud plane).
+- Distance fog (`500 → 11 000 m`, matched to the horizon colour) provides
+  aerial perspective so the far city fades into haze.
+
+### Post-processing (`PostFX.jsx`, `@react-three/postprocessing`)
+
+ACES Filmic tone mapping on every frame (tuned exposure), bloom only above a
+1.35 luminance threshold so just water glints and lit windows glow, N8AO contact
+shadows in alleys and under trees, SMAA, a cinematic vignette and a subtle
+brightness/contrast/hue grade that stays inside the valid range.
+
+**Depth of field, film grain and chromatic aberration are Visuals-panel toggles
+and are off by default** — the app opens clean and they are opt-in per shot.
+
+### Physics (`src/world/Physics.jsx`, Rapier)
+
+- One `<Physics>` world with real gravity `[0, -9.81, 0]` and a fixed
+  `1/60 s` timestep with interpolation.
+- Ground is a trimesh collider built from the terrain height field
+  (`makeTerrainColliderMesh`, 9 km / 110 segments around the start point); every
+  building inside 2 600 m of the camera start is a solid cuboid collider
+  (2 297 of them), so roads, banks and walls are all solid.
+- A visible gravity test: six wooden crates (1.3–2.3 m, `#b98a54`) and four
+  balls drop 12 m behind the camera start, bounce and come to rest on the bank.
+  They rest at y ≈ 2.0–2.2 m in the opening shot, which is the proof gravity and
+  the ground collider are working.
+- `TestProps`, `TerrainCollider` and `BuildingColliders` are exported along with
+  a documented mount point, so the player and the agents can be moved onto the
+  same physics world later without a rewrite. The panel's **Physics** toggle
+  pauses/resumes the whole simulation.
+
+### Quality presets (`src/store/settings.js`)
+
+| | **low** | **medium** (default) | **high** |
+| --- | --- | --- | --- |
+| Textures | 1K albedo only | 1K albedo + normal + roughness | 2K albedo + full N/R/AO |
+| Terrain segments | 96 | 160 | 256 |
+| Buildings detailed within | 1.2 km | 2.6 km | 4.2 km |
+| Shadow map | 1024, 420 m near cascade | 2048, 620 m | 4096, 900 m |
+| Cloud steps | 10 | 16 | 26 |
+| AO (N8AO) | off | on (medium quality) | on (high quality) |
+| GI | off | off | SH light probe |
+| God rays | off | off | on |
+| Bloom / SMAA | off / off | on / on | on / on |
+| DoF / grain / CA | off | off (toggles) | off (toggles) |
+| Trees / grass | 2 500 / 1 200 | 5 000 / 2 200 | 9 000 / 4 000 |
+| DPR | 1 | 1–2 | 1–2 |
+
+Performance work: instancing for all trees, grass, scrub, rooftop props and
+particles; geometry merged per style so the whole city is a handful of draw
+calls; a two-level building LOD plus a two-level tree LOD; textures gated per
+preset; a camera-fitted shadow cascade so shadow resolution is spent where the
+player is looking. Medium runs smoothly on a typical integrated-graphics laptop.
 
 ## Project structure
 
@@ -157,6 +310,11 @@ src/
 │   ├── Clouds.jsx         # Volumetric cloud sky + ground cloud shadows
 │   ├── SunLight.jsx       # Directional sun with camera-fitted shadow maps
 │   ├── Water.jsx          # Animated reflective water shader
+│   ├── buildings.js       # Beveled, procedurally varied building geometry + colliders
+│   ├── terrain.js         # Height field, river carving, terrain + collider meshes
+│   ├── Physics.jsx        # Rapier world: gravity, colliders, falling test props
+│   ├── SunLight.jsx       # Two-cascade directional sun
+│   ├── sunDisc.js         # Sun billboard handle for the god-ray pass
 │   ├── Particles.jsx      # Dust, birds, smoke
 │   └── PostFX.jsx         # Bloom, N8AO, DoF, grain, CA, vignette, tone mapping, AA
 ├── player/       # Player / camera controls

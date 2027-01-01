@@ -38,7 +38,7 @@ export default function App() {
         // Start 45 m above the Tapi, just off the south bank, looking across
         // the water at the dense riverside old city. The far plane is large
         // enough for the full OSM city (~27 km) and the camera-following dome.
-        camera={{ position: [-1512, 42, -3077], near: 1, far: 16000, fov: 55 }}
+        camera={{ position: [-1620, 16, -3170], near: 0.5, far: 16000, fov: 50 }}
         style={{ width: '100%', height: '100%' }}
       >
         <World />

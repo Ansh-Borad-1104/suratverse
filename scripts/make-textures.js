@@ -29,9 +29,16 @@ import zlib from 'node:zlib'
 // Output
 // ---------------------------------------------------------------------------
 const OUT_DIR = path.resolve(process.cwd(), 'public/textures')
+// High-resolution albedo pass: only the six colour maps that carry the most
+// visible detail are written to public/textures/2k, the rest stay 1K.
+const HI_DIR = path.resolve(process.cwd(), 'public/textures/2k')
+const HI_MAPS = ['asphalt', 'concrete', 'earth', 'brick', 'plaster', 'roof']
+const HI = process.argv.includes('--hi')
+const outDir = HI ? HI_DIR : OUT_DIR
 const RES = (() => {
   const i = process.argv.indexOf('--res')
-  return i >= 0 ? parseInt(process.argv[i + 1], 10) : 512
+  if (i >= 0) return parseInt(process.argv[i + 1], 10)
+  return HI ? 2048 : 1024
 })()
 
 // ---------------------------------------------------------------------------
@@ -168,7 +175,8 @@ function savePNG(file, width, height, rgba) {
     chunk('IDAT', zlib.deflateSync(raw, { level: 9 })),
     chunk('IEND', Buffer.alloc(0)),
   ])
-  fs.writeFileSync(path.join(OUT_DIR, file), png)
+  fs.mkdirSync(outDir, { recursive: true })
+  fs.writeFileSync(path.join(outDir, file), png)
   return allOpaque ? 'RGB' : 'RGBA'
 }
 
@@ -232,6 +240,68 @@ function grayImage(w, h, f) {
 // Material texture generators
 // ---------------------------------------------------------------------------
 
+// Weathering helpers -------------------------------------------------------
+//
+// Real surfaces are never clean. These add the three kinds of imperfection
+// that read at a distance: vertical grime streaks (rain washing dirt down a
+// wall), blotchy damp/stain patches, and fine dust. Each is driven by the same
+// seeded noise as the rest of the texture so it tiles and stays deterministic.
+
+/** Multiply a colour buffer by rain streaks running down the wall. */
+function addStreaks(color, { seed = 900, strength = 0.18, scale = 0.02 } = {}) {
+  const w = RES
+  const h = RES
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      // Vertical bands: noise in x only, slowly varying along y.
+      const band = fbm2(x * scale, y * 0.004, seed, 3)
+      const streak = Math.max(0, band - 0.55) * 2.2
+      const k = 1 - streak * strength
+      const i = (y * w + x) * 4
+      color[i] *= k
+      color[i + 1] *= k
+      color[i + 2] *= k
+    }
+  }
+  return color
+}
+
+/** Darken blotchy damp patches / stains. */
+function addStains(color, { seed = 950, strength = 0.22, scale = 0.012, threshold = 0.5 } = {}) {
+  const w = RES
+  const h = RES
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const n = fbm2(x * scale, y * scale, seed, 4)
+      const stain = Math.max(0, n - threshold) * 2
+      const k = 1 - stain * strength
+      const i = (y * w + x) * 4
+      color[i] *= k
+      color[i + 1] *= k
+      color[i + 2] *= k * 0.98
+    }
+  }
+  return color
+}
+
+/** Dust: lighten everything slightly with a soft noise, plus fine grain. */
+function addDust(color, { seed = 970, strength = 0.1, scale = 0.03 } = {}) {
+  const w = RES
+  const h = RES
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const n = fbm2(x * scale, y * scale, seed, 3)
+      const grain = vnoise2(x * 0.7, y * 0.7, seed + 3)
+      const add = (n * 0.7 + grain * 0.3) * strength * 255
+      const i = (y * w + x) * 4
+      color[i] = Math.min(255, color[i] + add * 0.9)
+      color[i + 1] = Math.min(255, color[i + 1] + add * 0.85)
+      color[i + 2] = Math.min(255, color[i + 2] + add * 0.7)
+    }
+  }
+  return color
+}
+
 function genAsphalt() {
   const w = RES, h = RES
   // Albedo: dark gray with fine aggregate noise + subtle lighter specks.
@@ -240,9 +310,17 @@ function genAsphalt() {
     for (let x = 0; x < w; x++) {
       const n = fbm2(x * 0.05, y * 0.05, 11, 5)
       const speck = vnoise2(x * 0.3, y * 0.3, 77) > 0.97 ? 0.15 : 0
-      const v = 40 + n * 30 + speck * 60
+      // Faded, sun-bleached patches.
+      const patch = fbm2(x * 0.008, y * 0.008, 13, 3)
+      let v = 40 + n * 30 + speck * 60 + (patch - 0.5) * 26
+      // Cracks: thin dark lines where a ridge of noise crosses zero.
+      const crackField = fbm2(x * 0.013, y * 0.013, 17, 4)
+      if (Math.abs(crackField - 0.5) < 0.012) v *= 0.45
+      // Oil stains: a few large, very dark soft blotches.
+      const oil = fbm2(x * 0.006 + 40, y * 0.006, 19, 3)
+      if (oil > 0.66) v *= 0.62 - (oil - 0.66) * 0.9
       const i = (y * w + x) * 4
-      color[i] = color[i + 1] = color[i + 2] = v
+      color[i] = color[i + 1] = color[i + 2] = Math.max(8, v)
       color[i + 3] = 255
     }
   }
@@ -251,7 +329,13 @@ function genAsphalt() {
     0.5 + fbm2(x * 0.05, y * 0.05, 21, 5) * 0.4 + fbm2(x * 0.02, y * 0.02, 31, 3) * 0.2
   const normal = normalMapFromHeight(w, h, height, 1.5)
   // Roughness: high and fairly uniform (asphalt is rough); slight variation.
-  const rough = grayImage(w, h, (x, y) => 0.82 + fbm2(x * 0.1, y * 0.1, 41, 3) * 0.12)
+  const rough = grayImage(w, h, (x, y) => {
+    const oil = fbm2(x * 0.006 + 40, y * 0.006, 19, 3)
+    const base = 0.82 + fbm2(x * 0.1, y * 0.1, 41, 3) * 0.12
+    // Oil and polished wheel tracks are smoother (more reflective).
+    return oil > 0.66 ? base * 0.55 : base
+  })
+  addDust(color, { seed: 973, strength: 0.05, scale: 0.05 })
   return { color, normal, rough }
 }
 
@@ -329,6 +413,10 @@ function genBrick() {
     return inMortar ? 0.6 : 0.95
   })
   punchWindows(color, { seed: 401, glass: [52, 58, 66], litChance: 0.08 })
+  // Weathering: rain streaks down the wall, damp patches, dust on the mortar.
+  addStreaks(color, { seed: 903, strength: 0.26, scale: 0.03 })
+  addStains(color, { seed: 951, strength: 0.3, scale: 0.014, threshold: 0.46 })
+  addDust(color, { seed: 977, strength: 0.07, scale: 0.04 })
   return { color, normal, rough, ao }
 }
 
@@ -397,6 +485,10 @@ function genPlaster() {
   const rough = grayImage(w, h, (x, y) => 0.7 + fbm2(x * 0.1, y * 0.1, 141, 3) * 0.15)
   const ao = grayImage(w, h, (x, y) => 0.85 + fbm2(x * 0.05, y * 0.05, 151, 3) * 0.12)
   punchWindows(color, { seed: 311 })
+  // Stucco weathers with faded paint patches, water marks and dirt streaks.
+  addStains(color, { seed: 961, strength: 0.26, scale: 0.01, threshold: 0.42 })
+  addStreaks(color, { seed: 913, strength: 0.2, scale: 0.026 })
+  addDust(color, { seed: 981, strength: 0.09, scale: 0.035 })
   return { color, normal, rough, ao }
 }
 
@@ -430,7 +522,16 @@ function genRoof() {
     const by = wrap(y, tileH)
     return by < gap ? 0.6 : 0.95
   })
+  // Moss in the shaded tile gaps and rust streaks running down the slope.
+  genRoofWeather(color)
   return { color, normal, rough, ao }
+}
+
+function genRoofWeather(color) {
+  // Moss in the shaded tile gaps and rust streaks running down the slope.
+  addStains(color, { seed: 931, strength: 0.34, scale: 0.009, threshold: 0.48 })
+  addStreaks(color, { seed: 923, strength: 0.22, scale: 0.035 })
+  return color
 }
 
 function genMetal() {
@@ -533,6 +634,8 @@ function genEarth() {
       color[i + 3] = 255
     }
   }
+  addStains(color, { seed: 991, strength: 0.18, scale: 0.008, threshold: 0.55 })
+  addDust(color, { seed: 993, strength: 0.07, scale: 0.02 })
   const height = (x, y) =>
     0.5 + fbm2(x * 0.02, y * 0.02, 301, 4) * 0.25 + fbm2(x * 0.2, y * 0.2, 302, 2) * 0.1
   const normal = normalMapFromHeight(w, h, height, 0.7)
@@ -606,6 +709,8 @@ const set = [
 let count = 0
 for (const [name, maps] of set) {
   for (const [mapName, img] of Object.entries(maps)) {
+    // The high-resolution pass only re-writes albedos.
+    if (HI && (mapName !== 'color' || !HI_MAPS.includes(name))) continue
     const file = `${name}_${mapName}.png`
     const type = savePNG(file, RES, RES, img)
     count++

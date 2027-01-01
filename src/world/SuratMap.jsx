@@ -23,6 +23,15 @@ import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { Html } from '@react-three/drei'
 import { WaterSurface } from './Water.jsx'
+import {
+  initTerrain,
+  terrainHeight,
+  makeTerrainGeometry,
+  WATER_Y,
+} from './terrain.js'
+import { buildBuildings, NEAR_RADIUS } from './buildings.js'
+import { useWorldStore } from '../store/world.js'
+import { useSettings } from '../store/settings.js'
 import InstancedMeshFromMatrices from './InstancedMesh.jsx'
 import { useMaterials } from './materials.js'
 import { resolveLanduse } from './landuse.js'
@@ -157,8 +166,12 @@ function bankStrip(edge, other, y) {
     const len = Math.hypot(dx, dz) || 1
     dx /= len
     dz /= len
+    // Top edge sits just under the water line; the outer edge climbs to meet
+    // the terrain, so the shoreline is watertight against the height field.
+    const ox2 = x + dx * 14
+    const oz2 = z + dz * 14
     positions.push(x, y - 0.02, z)
-    positions.push(x + dx * 8, -BANK_DROP, z + dz * 8)
+    positions.push(ox2, Math.max(-BANK_DROP, terrainHeight(ox2, oz2) - 0.06), oz2)
   }
   for (let i = 0; i < edge.length - 1; i++) {
     const a = i * 2
@@ -185,13 +198,18 @@ function bankBanksMerge(a, b) {
 function buildRiver(lines, clearanceAt) {
   const water = []
   const banks = []
+  const halves = []
   let rivers = 0
   let canals = 0
   for (const line of lines) {
-    if (!line || line.length < 2) continue
+    if (!line || line.length < 2) {
+      halves.push(CANAL_HALF_WIDTH)
+      continue
+    }
     const { kind, half } = clearanceAt
       ? classifyWaterLine(line, clearanceAt)
       : { kind: 'canal', half: CANAL_HALF_WIDTH }
+    halves.push(half)
     if (kind === 'river') rivers += 1
     else canals += 1
     const strip = riverStrip(line, half, RIVER_Y)
@@ -202,6 +220,7 @@ function buildRiver(lines, clearanceAt) {
   return {
     water: water.length ? mergeGeometries(water, false) : null,
     banks: banks.length ? mergeGeometries(banks, false) : null,
+    halves,
     rivers,
     canals,
   }
@@ -226,8 +245,13 @@ function ribbonGeometry(points, width, y) {
     const nx = -dz
     const nz = dx
     const half = width / 2
-    positions.push(x + nx * half, y, z + nz * half)
-    positions.push(x - nx * half, y, z - nz * half)
+    // Drape each edge onto the terrain so roads follow the slopes.
+    const ax = x + nx * half
+    const az = z + nz * half
+    const bx = x - nx * half
+    const bz = z - nz * half
+    positions.push(ax, Math.max(y, terrainHeight(ax, az) + y), az)
+    positions.push(bx, Math.max(y, terrainHeight(bx, bz) + y), bz)
     uvs.push(accum, 0, accum, 1)
     if (i > 0) accum += Math.hypot(x - prev[0], z - prev[1])
   }
@@ -253,10 +277,17 @@ function ribbonsGeometry(lines, width, y) {
 }
 
 // Merge a list of [x, z] polygons into one flat horizontal geometry.
-function polygonsGeometry(polygons) {
+function polygonsGeometry(polygons, lift = 0) {
   const geos = polygons.map((pts) => {
     const geo = new THREE.ShapeGeometry(toShape(pts))
     geo.rotateX(-Math.PI / 2)
+    // Follow the height field, then lift slightly to avoid z-fighting.
+    const pos = geo.attributes.position
+    for (let i = 0; i < pos.count; i++) {
+      pos.setY(i, terrainHeight(pos.getX(i), pos.getZ(i)) + lift)
+    }
+    pos.needsUpdate = true
+    geo.computeVertexNormals()
     setMeterUVs(geo)
     return geo
   })
@@ -289,8 +320,10 @@ function bankGeometry(polygons) {
       const len = Math.hypot(dx, dz) || 1
       dx /= len
       dz /= len
+      const ox = x + dx * 12
+      const oz = z + dz * 12
       positions.push(x, RIVER_Y - 0.01, z) // top edge, at the water line
-      positions.push(x + dx * 7, -BANK_DROP, z + dz * 7) // bottom edge, inland
+      positions.push(ox, Math.max(-BANK_DROP, terrainHeight(ox, oz) - 0.06), oz)
     }
     for (let i = 0; i < n; i++) {
       const a = i * 2
@@ -307,63 +340,6 @@ function bankGeometry(polygons) {
     geos.push(geo)
   }
   return geos.length ? mergeGeometries(geos, false) : null
-}
-
-// Rewrite building UVs by material group:
-//   group 0 (caps / roof): uv = (x, z)
-//   group 1 (walls):       uv = (along the facade, y)
-function rewriteBuildingUVs(geo) {
-  const pos = geo.attributes.position
-  const nrm = geo.attributes.normal
-  const uv = new THREE.BufferAttribute(new Float32Array(pos.count * 2), 2)
-  for (const group of geo.groups) {
-    for (let i = group.start; i < group.start + group.count; i++) {
-      const x = pos.getX(i)
-      const y = pos.getY(i)
-      const z = pos.getZ(i)
-      if (group.materialIndex === 0) {
-        uv.setXY(i, x, z) // roof cap: plan projection
-        continue
-      }
-      // Wall: project the facade texture along the dominant horizontal axis of
-      // the face normal so windows never stretch into stripes.
-      const ax = nrm ? Math.abs(nrm.getX(i)) : 1
-      const az = nrm ? Math.abs(nrm.getZ(i)) : 0
-      uv.setXY(i, ax > az ? z : x, y)
-    }
-  }
-  geo.setAttribute('uv', uv)
-}
-
-// Build a merged extruded building geometry. mergeGeometries with
-// useGroups=true assigns materialIndex = input index (0..N-1), which would
-// cause every building after the first two to be skipped by our 2-material
-// [roof, wall] mesh. Instead merge without groups and rebuild the caps (0) and
-// walls (1) groups from the source geometries.
-function buildingsGeometry(buildings) {
-  const geos = []
-  for (const b of buildings) {
-    const shape = toShape(b.points)
-    const geo = new THREE.ExtrudeGeometry(shape, {
-      depth: b.renderHeight,
-      bevelEnabled: false,
-    })
-    geo.rotateX(-Math.PI / 2) // lay extrusion up along world Y (base at y=0)
-    rewriteBuildingUVs(geo)
-    geos.push(geo)
-  }
-  if (geos.length === 0) return null
-  const merged = mergeGeometries(geos, false)
-  if (!merged) return null
-  merged.clearGroups()
-  let offset = 0
-  for (const g of geos) {
-    for (const grp of g.groups) {
-      merged.addGroup(offset + grp.start, grp.count, grp.materialIndex)
-    }
-    offset += g.attributes.position.count
-  }
-  return merged
 }
 
 // Distance (in metres) from every building to the nearest river centreline
@@ -491,7 +467,8 @@ function rooftopDetails(buildings) {
     }
     cx /= b.points.length
     cz /= b.points.length
-    const top = b.renderHeight
+    // Rooftop units ride on top of the actual (terrain-placed) building.
+    const top = terrainHeight(cx, cz) - 0.35 + b.renderHeight
     const r = hash01(Math.round(cx + cz))
     if (r < 0.45 && tanks.length < 900) {
       tanks.push(new THREE.Matrix4().makeTranslation(cx, top + 1.6, cz))
@@ -507,9 +484,15 @@ function rooftopDetails(buildings) {
   return { tanks, acs, waterTanks, tankGeo, acGeo, bigTankGeo }
 }
 
+// Where the opening view looks: the detailed building ring is centred here.
+const CAMERA_START = [-1620, -3170]
+
 export default function SuratMap() {
   const [data, setData] = useState(null)
   const { mats } = useMaterials()
+  const setWorld = useWorldStore((s) => s.setWorld)
+  const terrainSegments = useSettings((s) => s.terrainSegments)
+  const segmentCount = terrainSegments
 
   useEffect(() => {
     fetch('/data/surat.json')
@@ -543,24 +526,22 @@ export default function SuratMap() {
 
     const annotated = annotateBuildings(buildings, riverDistance)
 
-    const buckets = {}
-    for (const b of annotated) {
-      ;(buckets[b.style] ||= []).push(b)
-    }
-    const buildingGeoms = {}
-    for (const [style, list] of Object.entries(buckets)) {
-      buildingGeoms[style] = buildingsGeometry(list)
-    }
+    // The terrain height field needs the water centrelines (and their widths)
+    // before any geometry samples it.
+    initTerrain(data, river.halves)
+
+    // Buildings: chamfered, varied, split into a detailed near set and a cheap
+    // far set. The near set also yields static colliders for the physics layer.
+    const built = buildBuildings(annotated, {
+      origin: CAMERA_START,
+      nearRadius: NEAR_RADIUS,
+    })
 
     const landuse = resolveLanduse(data)
 
     return {
-      // Ground plane at y = 0, sized to cover the full OSM map extent.
-      ground: (() => {
-        const g = new THREE.PlaneGeometry(40000, 40000)
-        g.rotateX(-Math.PI / 2)
-        return setMeterUVs(g)
-      })(),
+      // Displaced ground: gentle undulation + a carved river channel.
+      ground: makeTerrainGeometry(segmentCount),
       riverGeometry: river.water,
       lakeGeometry: polygonsGeometry(lakePolys),
       banks,
@@ -573,17 +554,18 @@ export default function SuratMap() {
           geo: ribbonsGeometry(lines, style.width, 0.12),
           lanes: style.lanes
             ? mergeGeometries(
-                lines.map((pts) => ribbonGeometry(pts, 0.5, 0.14)),
+                lines.map((pts) => ribbonGeometry(pts, 0.5, 0.26)),
                 false
               )
             : null,
         }
       }),
-      buildings: buildingGeoms,
+      buildings: built.byStyle,
+      buildingColliders: built.colliders,
       rooftop: rooftopDetails(annotated),
       landmarkLabels: landmarks,
-      parks: landuse.parks.map((p) => ({ ...p, geo: polygonsGeometry([p.points]) })),
-      fields: landuse.fields.map((f) => polygonsGeometry([f.points])),
+      parks: landuse.parks.map((p) => ({ ...p, geo: polygonsGeometry([p.points], 0.12) })),
+      fields: landuse.fields.map((f) => polygonsGeometry([f.points], 0.1)),
       stats: {
         buildings: annotated.length,
         roads: roads.length,
@@ -593,9 +575,22 @@ export default function SuratMap() {
         waterPolygons: lakePolys.length + (water.lines || []).length,
         rivers: river.rivers,
         canals: river.canals,
+        nearBuildings: built.nearCount,
+        farBuildings: built.farCount,
+        colliders: built.colliders.length,
       },
     }
-  }, [data])
+  }, [data, segmentCount])
+
+  // Hand the collider set to the physics layer once the city is built.
+  useEffect(() => {
+    if (!geometries) return
+    setWorld({
+      colliders: geometries.buildingColliders,
+      waterY: WATER_Y,
+      ready: true,
+    })
+  }, [geometries, setWorld])
 
   // Wall materials: one clone per facade tint.
   const wallMaterials = useMemo(() => {
@@ -613,7 +608,7 @@ export default function SuratMap() {
   if (!data || !geometries || !mats || !wallMaterials) {
     // Loading state: plain muted ground plane at y = 0.
     return (
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0]} receiveShadow>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.9, 0]} receiveShadow>
         <planeGeometry args={[40000, 40000]} />
         <meshStandardMaterial color="#a89a84" />
       </mesh>
@@ -636,36 +631,22 @@ export default function SuratMap() {
 
   return (
     <group>
-      {/* Dry land. */}
+      {/* Dry land: displaced height field with a carved river channel. */}
       <mesh geometry={ground} position={[0, 0, 0]} material={mats.ground} receiveShadow />
 
-      {/* Parks and open fields. */}
+      {/* Parks and open fields (already draped onto the terrain). */}
       {parks.map((p, i) =>
         p.geo ? (
-          <mesh
-            key={`park-${i}`}
-            geometry={p.geo}
-            position={[0, 0.06, 0]}
-            material={mats.park}
-            receiveShadow
-          />
+          <mesh key={`park-${i}`} geometry={p.geo} material={mats.park} receiveShadow />
         ) : null
       )}
       {fields.map((geo, i) =>
-        geo ? (
-          <mesh
-            key={`field-${i}`}
-            geometry={geo}
-            position={[0, 0.05, 0]}
-            material={mats.field}
-            receiveShadow
-          />
-        ) : null
+        geo ? <mesh key={`field-${i}`} geometry={geo} material={mats.field} receiveShadow /> : null
       )}
 
-      {/* The Tapi River: wide water surface in a shallow channel with banks. */}
-      <WaterSurface geometry={riverGeometry} y={RIVER_Y} />
-      <WaterSurface geometry={lakeGeometry} y={RIVER_Y - 0.04} />
+      {/* The Tapi River: wide water surface in a carved channel with banks. */}
+      <WaterSurface geometry={riverGeometry} y={WATER_Y} />
+      <WaterSurface geometry={lakeGeometry} y={WATER_Y - 0.04} />
       {banks && <mesh geometry={banks} material={mats.bank} receiveShadow />}
 
       {/* Roads: one mesh per class, with dashed lane markings on the majors. */}

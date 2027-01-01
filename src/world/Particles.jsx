@@ -72,7 +72,7 @@ function PointsField({
   useFrame((state) => {
     const mat = matRef.current
     if (!mat) return
-    elapsed.current += state.delta
+    elapsed.current = performance.now() * 0.001
     mat.uniforms.uTime.value = elapsed.current
   })
 
@@ -200,7 +200,7 @@ function Birds({ count = 12 }) {
   useFrame((state) => {
     const mesh = meshRef.current
     if (!mesh) return
-    elapsed.current += state.delta
+    elapsed.current = performance.now() * 0.001
     const t = elapsed.current
     for (let i = 0; i < birds.length; i++) {
       const b = birds[i]
@@ -263,7 +263,7 @@ function SmokePlumes({ count = 48 }) {
   useFrame((state) => {
     const mat = matRef.current
     if (!mat) return
-    elapsed.current += state.delta
+    elapsed.current = performance.now() * 0.001
     mat.uniforms.uTime.value = elapsed.current
   })
 

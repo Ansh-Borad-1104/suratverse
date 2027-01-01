@@ -52,6 +52,8 @@ export default function SettingsPanel() {
     toggleGrain,
     caEnabled,
     toggleCA,
+    physicsEnabled,
+    togglePhysics,
   } = useSettings()
 
   const timeLabel = (() => {
@@ -138,6 +140,7 @@ export default function SettingsPanel() {
       <ToggleRow label="Depth of field" value={dofEnabled} onChange={toggleDOF} />
       <ToggleRow label="Film grain" value={grainEnabled} onChange={toggleGrain} />
       <ToggleRow label="Chroma aberr." value={caEnabled} onChange={toggleCA} />
+      <ToggleRow label="Physics (9.81 m/s²)" value={physicsEnabled} onChange={togglePhysics} />
     </div>
   )
 }

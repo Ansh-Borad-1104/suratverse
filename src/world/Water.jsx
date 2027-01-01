@@ -75,7 +75,7 @@ export function WaterSurface({ geometry, y = 0.06 }) {
   useFrame((state) => {
     const mat = matRef.current
     if (!mat) return
-    elapsed.current += state.delta
+    elapsed.current = performance.now() * 0.001
     const t = elapsed.current
     mat.uniforms.uTime.value = t
     sunRef.current.copy(sunDirection(timeOfDay))
@@ -105,12 +105,12 @@ export function WaterSurface({ geometry, y = 0.06 }) {
           uZenith: { value: colors.zenith.clone() },
           uHorizon: { value: colors.horizon.clone() },
           uNormalMap: { value: normalMap },
-          uNormalScale: { value: 0.85 },
+          uNormalScale: { value: 1.15 },
           uNormalOffset: { value: new THREE.Vector2(0, 0) },
-          uDeepColor: { value: new THREE.Color('#155f66') },
+          uDeepColor: { value: new THREE.Color('#1d3a30') },
           uFogColor: { value: new THREE.Color('#bcd6f2') },
-          uFogNear: { value: 6000 },
-          uFogFar: { value: 24000 },
+          uFogNear: { value: 1200 },
+          uFogFar: { value: 14000 },
           uTimeOfDay: { value: timeOfDay },
         }}
         vertexShader={/* glsl */ `
@@ -141,38 +141,55 @@ export function WaterSurface({ geometry, y = 0.06 }) {
             // only the animated normal map tilts it. (Deriving the normal from
             // the displaced vertices normalised to zero once the plane grew,
             // which made the whole surface disappear.)
-            vec2 uv = vWorld.xz * 0.012 + uNormalOffset;
-            vec3 nMap = texture2D(uNormalMap, uv).xyz * 2.0 - 1.0;
-            // A second, larger ripple layer keeps the surface from looking like
-            // flat paint at a distance.
-            vec3 nMap2 = texture2D(uNormalMap, vWorld.xz * 0.0028 - uNormalOffset * 0.35).xyz * 2.0 - 1.0;
-            vec2 slope = nMap.xz * uNormalScale + nMap2.xz * uNormalScale * 2.4;
+            // Three ripple octaves: chop (~3 m), swell (~30 m) and a long
+            // drift (~250 m) so the surface keeps detail at any distance.
+            vec3 nMap = texture2D(uNormalMap, vWorld.xz * 0.09 + uNormalOffset).xyz * 2.0 - 1.0;
+            vec3 nMap2 = texture2D(uNormalMap, vWorld.xz * 0.014 - uNormalOffset * 0.35).xyz * 2.0 - 1.0;
+            vec3 nMap3 = texture2D(uNormalMap, vWorld.xz * 0.0026 + uNormalOffset * 0.12).xyz * 2.0 - 1.0;
+            vec2 slope = nMap.xz * uNormalScale * 0.55
+              + nMap2.xz * uNormalScale
+              + nMap3.xz * uNormalScale * 1.7;
             vec3 n = normalize(vec3(slope.x, 1.0, slope.y));
 
             vec3 viewDir = normalize(cameraPosition - vWorld);
-            // Fresnel: near-grazing angles mirror the sky, steep angles show
-            // the deep river colour.
-            float fres = pow(1.0 - clamp(dot(viewDir, n), 0.0, 1.0), 3.0);
-            // Cap the Fresnel term: without a ceiling the surface becomes a flat
-            // sheet of sky at grazing angles and the river loses its colour.
-            fres = clamp(0.06 + fres * 0.66, 0.06, 0.55);
+            // Schlick Fresnel with water's F0 of 0.02: steep angles show the
+            // silty river bed water colour, grazing angles become a mirror.
+            float ndv = clamp(dot(viewDir, n), 0.0, 1.0);
+            float fres = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+            fres = clamp(fres, 0.02, 0.74);
 
             vec3 refl = reflect(-viewDir, n);
-            float reflElev = clamp(refl.y * 0.5 + 0.5, 0.0, 1.0);
-            vec3 skyRefl = mix(uHorizon * 0.95, uZenith, pow(reflElev, 0.6));
+            // Elevation of the reflected ray above the horizon (0 = horizon,
+            // 1 = straight up). Getting this wrong turns grazing reflections
+            // into zenith blue and makes the whole river read as dark teal.
+            float reflElev = clamp(refl.y, 0.0, 1.0);
+            vec3 skyRefl = mix(uHorizon * 0.96, uZenith, pow(reflElev, 0.45));
+            // Warm glow around the sun's reflection, the way the sky brightens
+            // toward the sun even when you cannot see the disc.
+            float towardSun = max(dot(normalize(vec3(refl.x, 0.12, refl.z)), normalize(vec3(uSunDir.x, 0.12, uSunDir.z))), 0.0);
+            skyRefl += uSunColor * pow(towardSun, 6.0) * 0.16;
 
-            vec3 deep = mix(uDeepColor, vec3(0.07, 0.28, 0.31), 0.45);
-            vec3 water = mix(deep, skyRefl, fres);
+            // Silty river water: dark green-brown body, never a cyan paint.
+            vec3 deep = mix(uDeepColor, vec3(0.035, 0.105, 0.09), 0.5);
+            // Real rivers read darker than a mirror: the reflected sky is
+            // scattered by chop and silt, so only ~40% of it survives.
+            vec3 water = mix(deep, skyRefl * 0.4, fres);
             // Ripple shading: the same noise tilts the surface, so brighten the
             // faces tilted toward the sun and darken the rest. This is what
             // makes the river read as moving water instead of paint.
             float ripple = dot(n, normalize(vec3(uSunDir.x, max(uSunDir.y, 0.35), uSunDir.z)));
-            water *= 0.82 + 0.34 * clamp(ripple, 0.0, 1.0);
+            water *= 0.66 + 0.5 * clamp(ripple, 0.0, 1.0);
 
-            // Sun glint on the ripples.
+            // Two-lobed sun glint: a tight sparkle riding a broad glitter path.
             vec3 h = normalize(uSunDir + viewDir);
-            float spec = pow(max(dot(n, h), 0.0), 140.0);
-            water += uSunColor * spec * 2.5;
+            float nh = max(dot(n, h), 0.0);
+            float spec = pow(nh, 420.0) * 3.4 + pow(nh, 42.0) * 0.28;
+            water += uSunColor * spec;
+
+            // Keep the river from blowing out to a white mirror: real water is
+            // never brighter than the sky it reflects, and ACES will crush a
+            // pure-white reflection into flat silver.
+            water = min(water, vec3(0.34));
 
             float fog = smoothstep(uFogNear, uFogFar, length(cameraPosition - vWorld));
             water = mix(water, uFogColor, fog);

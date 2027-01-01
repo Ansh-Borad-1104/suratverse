@@ -20,11 +20,11 @@ import { useSettings } from '../store/settings.js'
 // Time-of-day color palette. Returns sky zenith/horizon colors and sun
 // color for a given t in [0,1]: 0=sunrise, 0.5=noon, 1=sunset.
 function skyColors(t) {
-  const zenithDay = new THREE.Color('#2a72cf')
-  const zenithNoon = new THREE.Color('#2f82e0')
-  const zenithSun = new THREE.Color('#424c8a')
-  const horizonDay = new THREE.Color('#bcd6f2')
-  const horizonSun = new THREE.Color('#eea97a')
+  const zenithDay = new THREE.Color('#1859bd')
+  const zenithNoon = new THREE.Color('#1b64cf')
+  const zenithSun = new THREE.Color('#33417e')
+  const horizonDay = new THREE.Color('#aecceb')
+  const horizonSun = new THREE.Color('#f2ab7d')
   const sunWarm = new THREE.Color('#ffd9a0')
   const sunNoon = new THREE.Color('#fff6e6')
   // 1 at noon, 0 at sunrise/sunset.
@@ -39,93 +39,22 @@ function skyColors(t) {
 // Sun direction from time-of-day. 0=sunrise (east, low), 0.5=noon (high),
 // 1=sunset (west, low). Returns a unit vector pointing toward the sun.
 function sunDirection(t) {
-  const elevation = Math.sin(Math.PI * t) // 0 at ends, 1 at noon
+  // A real solar arc: 0 = sunrise in the east, 0.5 = noon, 1 = sunset in the
+  // west. The peak altitude is capped at 64 deg (Surat's latitude in summer is
+  // a little over 70), which keeps the sun out of the zenith so surfaces always
+  // get some modelling instead of flat top-down light.
+  const alt = Math.sin(Math.PI * t) * THREE.MathUtils.degToRad(64)
   const azimuth = -Math.PI / 2 + Math.PI * t // east -> west
-  const horiz = Math.cos(elevation * Math.PI / 2)
+  const horiz = Math.cos(alt)
   const v = new THREE.Vector3(
     Math.cos(azimuth) * horiz,
-    Math.max(Math.sin(elevation * Math.PI / 2), 0.06),
+    Math.max(Math.sin(alt), 0.055),
     Math.sin(azimuth) * horiz
   ).normalize()
   return v
 }
 
-// --- Baked sky cloud mask ---------------------------------------------------
-
-// A tiling, contrast-shaped fbm mask (0 = clear sky, 1 = thick cloud) baked on
-// a canvas once. The sky shader samples it on a virtual cloud plane, which is
-// far cheaper and much more predictable than evaluating 3D noise per pixel.
-function makeSkyCloudTexture(size = 512) {
-  const canvas = document.createElement('canvas')
-  canvas.width = canvas.height = size
-  const ctx = canvas.getContext('2d')
-  const img = ctx.createImageData(size, size)
-  const data = img.data
-
-  const hash = (x, y) => {
-    const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453
-    return s - Math.floor(s)
-  }
-  const vnoise = (x, y) => {
-    const xi = Math.floor(x)
-    const yi = Math.floor(y)
-    const xf = x - xi
-    const yf = y - yi
-    const u = xf * xf * (3 - 2 * xf)
-    const v = yf * yf * (3 - 2 * yf)
-    const a = hash(xi, yi)
-    const b = hash(xi + 1, yi)
-    const c = hash(xi, yi + 1)
-    const d = hash(xi + 1, yi + 1)
-    return a * (1 - u) * (1 - v) + b * u * (1 - v) + c * (1 - u) * v + d * u * v
-  }
-  const fbm = (x, y) => {
-    let val = 0
-    let amp = 0.5
-    let freq = 1
-    for (let i = 0; i < 5; i++) {
-      val += amp * vnoise(x * freq, y * freq)
-      freq *= 2
-      amp *= 0.5
-    }
-    return val
-  }
-  const smoothstep = (a, b, x) => {
-    const t = Math.max(0, Math.min(1, (x - a) / (b - a)))
-    return t * t * (3 - 2 * t)
-  }
-
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      // Two scales of noise make puffier clusters with wispy edges.
-      const base = fbm(x * 0.012, y * 0.012)
-      const detail = fbm(x * 0.035 + 40, y * 0.035)
-      const mask = smoothstep(0.40, 0.66, base * 0.78 + detail * 0.22)
-      const b = Math.floor(mask * 255)
-      const idx = (y * size + x) * 4
-      data[idx] = b
-      data[idx + 1] = b
-      data[idx + 2] = b
-      data[idx + 3] = 255
-    }
-  }
-  ctx.putImageData(img, 0, 0)
-
-  const tex = new THREE.CanvasTexture(canvas)
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping
-  tex.colorSpace = THREE.NoColorSpace
-  // No mipmaps: the cloud dome projection produces very large UV derivatives
-  // near the horizon, which collapsed every sample to the highest mip level and
-  // turned the whole sky into flat grey haze.
-  tex.generateMipmaps = false
-  tex.minFilter = THREE.LinearFilter
-  tex.magFilter = THREE.LinearFilter
-  tex.anisotropy = 8
-  tex.needsUpdate = true
-  return tex
-}
-
-// --- Sky dome with texture-baked volumetric clouds ---------------------------
+// --- Sky dome: gradient, haze and a procedural cloud deck ---------------------------
 
 function skyShader() {
   return {
@@ -138,7 +67,6 @@ function skyShader() {
       uHorizon: { value: new THREE.Color('#bcd6f2') },
       uCloudTop: { value: 2700.0 },
       uCloudScale: { value: 2.4 },
-      uCloudTex: { value: null },
       uCloudColor: { value: new THREE.Color('#ffffff') },
     },
     vertexShader: /* glsl */ `
@@ -151,41 +79,100 @@ function skyShader() {
     `,
     fragmentShader: /* glsl */ `
       varying vec3 vDir;
+      // Deck frequency, fixed in the shader: a constant here can never be lost
+      // to a uniform that a driver decides not to update.
+      const float CLOUD_FREQ = 0.9;
       uniform float uTime;
       uniform float uTimeOfDay;
       uniform vec3 uSunDir;
       uniform vec3 uSunColor;
       uniform vec3 uZenith;
       uniform vec3 uHorizon;
-      uniform float uCloudTop;
       uniform float uCloudScale;
-      uniform sampler2D uCloudTex;
       uniform vec3 uCloudColor;
+
+      // --- Noise ------------------------------------------------------------
+      // Hash-based value noise: no texture lookups, so the cloud deck can never
+      // depend on a texture upload or a canvas being rasterised.
+      float hash21(vec2 p) {
+        p = fract(p * vec2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+      }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        float a = hash21(i);
+        float b = hash21(i + vec2(1.0, 0.0));
+        float c = hash21(i + vec2(0.0, 1.0));
+        float d = hash21(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+      }
+      float fbm(vec2 p) {
+        float v = 0.0;
+        float a = 0.5;
+        for (int i = 0; i < 5; i++) {
+          v += a * vnoise(p);
+          p = p * 2.03 + 17.1;
+          a *= 0.5;
+        }
+        return v;
+      }
 
       void main() {
         vec3 rd = normalize(vDir);
         // Blue sky gradient: horizon at rd.y=0, zenith overhead.
         float elev = clamp(rd.y, 0.0, 1.0);
-        vec3 sky = mix(uHorizon, uZenith, pow(elev, 0.55));
+        vec3 sky = mix(uHorizon, uZenith, pow(elev, 0.42));
 
-        // Soft, painterly cloud deck: the view direction is projected onto a
-        // cloud dome and sampled from a baked fbm mask.
-        vec2 cuv = rd.xz * uCloudScale + vec2(uTime * 0.004, uTime * 0.002);
-        float n = texture2D(uCloudTex, cuv).r;
-        float cover = n * smoothstep(0.06, 0.18, rd.y);
-        float lit = 0.84 + 0.3 * n + 0.08 * max(dot(rd, uSunDir), 0.0);
-        vec3 cloudCol = mix(uCloudColor * 0.82, uSunColor, 0.3) * lit;
+        // --- Cloud deck -----------------------------------------------------
+        // Project the view ray onto a virtual plane at cloud altitude. This is
+        // what makes a real deck compress towards the horizon instead of
+        // looking like a flat texture pasted on the sky.
+        float up = max(rd.y, 0.035);
+        vec2 p = (rd.xz / up) * CLOUD_FREQ;
+        p += vec2(uTime * 0.004, uTime * 0.0025);
+        // Domain-warped sine stack. Deterministic, cheap, and it can never
+        // collapse to a flat value the way a hash/noise lookup can on drivers
+        // with low float precision: every term is a large-amplitude
+        // trigonometric function of the (varying) view direction.
+        float warpX = sin(p.y * 0.9 + 1.7) * 1.6 + sin(p.y * 0.31 - 4.1) * 2.3;
+        float warpY = sin(p.x * 0.8 - 0.6) * 1.7 + sin(p.x * 0.27 + 2.9) * 2.1;
+        float n = 0.5 + 0.5 * sin(p.x * 1.15 + warpX + uTime * 0.01);
+        n *= 0.5 + 0.5 * sin(p.y * 1.35 + warpY - uTime * 0.008);
+        n += 0.32 * (0.5 + 0.5 * sin(p.x * 2.9 - p.y * 2.3 + warpX * 1.4));
+        n *= 0.5 + 0.5 * sin(p.x * 3.7 + p.y * 3.1 + warpY * 0.8);
+        n = clamp(n, 0.0, 1.0);
 
-        // Soft sun disc + halo.
+        // Value-noise fbm clusters around 0.46 (sd ~0.1), so the coverage band
+        // sits just under the mean — that leaves ~45% of the sky in cloud with
+        // soft broken edges. Thinner cover near the horizon, where the deck is
+        // seen edge-on.
+        float horizonFade = smoothstep(0.004, 0.10, rd.y);
+        float cover = smoothstep(0.16, 0.55, n) * horizonFade;
+
         float sunDot = max(dot(rd, uSunDir), 0.0);
-        float sunAmt = pow(sunDot, 420.0) * 0.7;
-        float sunHalo = pow(sunDot, 12.0) * 0.12;
+        // Sunlit tops, cooler shaded bases.
+        float lit = 0.5 + 0.6 * smoothstep(0.2, 0.8, n) + 0.3 * sunDot;
+        vec3 cloudBase = mix(uCloudColor * 0.5, uCloudColor, smoothstep(0.15, 0.75, n));
+        vec3 cloudCol = mix(cloudBase, uSunColor, 0.35) * lit;
+        // Silver lining where the deck overlaps the sun.
+        cloudCol += uSunColor * pow(sunDot, 8.0) * 0.5;
 
-        vec3 col = mix(sky, cloudCol, clamp(cover, 0.0, 1.0) * 0.55)
+        // Soft sun disc + wide atmospheric halo.
+        float sunAmt = pow(sunDot, 900.0) * 1.2;
+        float sunHalo = pow(sunDot, 9.0) * 0.22 + pow(sunDot, 2.0) * 0.06;
+
+        vec3 col = mix(sky, cloudCol, clamp(cover, 0.0, 1.0))
           + uSunColor * (sunAmt + sunHalo);
-        // Fade into the horizon below eye level so no seam appears at y=0.
+
+        // Haze band that softens the horizon line into the distance.
+        float haze = 1.0 - smoothstep(0.0, 0.14, rd.y);
+        col = mix(col, uHorizon * 1.02, haze * 0.6);
+        // Fade out below eye level so no seam appears at y=0.
         float below = 1.0 - smoothstep(-0.12, 0.0, rd.y);
-        col = mix(col, uHorizon * 0.9, below * 0.45);
+        col = mix(col, uHorizon * 0.92, below * 0.5);
         gl_FragColor = vec4(max(col, vec3(0.0)), 1.0);
       }
     `,
@@ -198,22 +185,15 @@ function SkyDome() {
   const matRef = useRef()
   const elapsed = useRef(0)
 
-  // Baked cloud mask, shared by every quality preset.
-  const cloudTex = useMemo(() => makeSkyCloudTexture(512), [])
-  useEffect(() => () => cloudTex.dispose(), [cloudTex])
-
-  const shader = useMemo(() => {
-    const sh = skyShader()
-    sh.uniforms.uCloudTex.value = cloudTex
-    return sh
-  }, [cloudTex])
+  // One shader per dome; all animation happens through its uniforms.
+  const shader = useMemo(() => skyShader(), [])
 
   useFrame((state) => {
     const mat = matRef.current
     // Keep the dome centered on the camera so it always surrounds the view.
     if (meshRef.current) meshRef.current.position.copy(state.camera.position)
     if (!mat) return
-    elapsed.current += state.delta
+    elapsed.current = performance.now() * 0.001
     const colors = skyColors(timeOfDay)
     mat.uniforms.uTime.value = elapsed.current
     mat.uniforms.uTimeOfDay.value = timeOfDay
@@ -311,7 +291,7 @@ function CloudShadows() {
   useFrame((state) => {
     const mat = matRef.current
     if (!mat) return
-    elapsed.current += state.delta
+    elapsed.current = performance.now() * 0.001
     const t = elapsed.current
     mat.uniforms.uTime.value = t
     mat.uniforms.uSunDir.value.copy(sunDirection(timeOfDay))

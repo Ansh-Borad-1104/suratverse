@@ -28,10 +28,12 @@ import {
   DepthOfField,
   Noise,
   ChromaticAberration,
+  GodRays,
 } from '@react-three/postprocessing'
 import { BlendFunction, ToneMappingMode, VignetteTechnique } from 'postprocessing'
 import * as THREE from 'three'
 import { useSettings } from '../store/settings.js'
+import { sunDisc } from './sunDisc.js'
 
 // Focus distance in world meters for the street-level start view.
 const FOCUS_DISTANCE = 260
@@ -46,6 +48,7 @@ export default function PostFX() {
     dofEnabled,
     grainEnabled,
     caEnabled,
+    godRays,
   } = useSettings()
 
   // N8AO's `quality` prop is a string enum, not a number.
@@ -53,6 +56,21 @@ export default function PostFX() {
 
   return (
     <EffectComposer multisampling={0} enableNormalPass={false} depthBuffer>
+      {/* Volumetric sun shafts through the haze. Only on the high preset, and
+          only once the sun billboard from World.jsx exists. */}
+      {godRays && sunDisc.mesh && (
+        <GodRays
+          sun={sunDisc.mesh}
+          samples={60}
+          density={0.92}
+          decay={0.92}
+          weight={0.32}
+          exposure={0.28}
+          clampMax={1}
+          blur
+        />
+      )}
+
       {/* Bloom on very bright highlights only (high luminance threshold). */}
       {bloomEnabled && (
         <Bloom
