@@ -22,6 +22,9 @@ import Particles from './Particles.jsx'
 import PostFX from './PostFX.jsx'
 import SunLight from './SunLight.jsx'
 import Vegetation from './Vegetation.jsx'
+import TrafficSignals from './TrafficSignals.jsx'
+import PlayerController from '../player/PlayerController.jsx'
+import Police from '../agents/Police.jsx'
 import { useSettings } from '../store/settings.js'
 
 export default function World() {
@@ -121,9 +124,14 @@ export default function World() {
         </mesh>
       )}
 
-      {/* Rapier physics: gravity, terrain heightfield, building cuboids and the
-          falling test props. */}
-      <PhysicsLayer />
+      {/* Rapier physics: gravity, terrain, building cuboids, the falling test
+          props — and, inside the same world, the player, vehicles, AI traffic
+          and the police patrol. */}
+      <PhysicsLayer>
+        <PlayerController />
+        <TrafficSignals />
+        <Police />
+      </PhysicsLayer>
 
       {/* Cinematic post-processing. */}
       <PostFX />

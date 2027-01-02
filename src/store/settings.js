@@ -132,6 +132,9 @@ export const useSettings = create((set, get) => ({
     set(flatten(name))
   },
 
+  // District / landmark labels over the world (gameplay overlay, on by default).
+  labelsEnabled: true,
+
   // Time of day for the sun / clouds: 0 = sunrise, 0.5 = noon, 1 = sunset.
   // Opens at late morning: the sun sits ~40 deg up, which gives the long raking
   // shadows and warm haze that read as photographic rather than flat.
@@ -142,6 +145,9 @@ export const useSettings = create((set, get) => ({
   toggleDOF: () => set((s) => ({ dofEnabled: !s.dofEnabled })),
   toggleGrain: () => set((s) => ({ grainEnabled: !s.grainEnabled })),
   toggleCA: () => set((s) => ({ caEnabled: !s.caEnabled })),
+
+  // Gameplay overlays: district / landmark names drawn over the 3D scene.
+  toggleLabels: () => set((s) => ({ labelsEnabled: !s.labelsEnabled })),
 
   // Physics can be paused from the panel (useful when inspecting geometry).
   togglePhysics: () => set((s) => ({ physicsEnabled: !s.physicsEnabled })),

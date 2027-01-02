@@ -10,6 +10,8 @@ import { Canvas } from '@react-three/fiber'
 import World from './world/World.jsx'
 import PlayerCamera from './player/PlayerCamera.jsx'
 import SettingsPanel from './hud/SettingsPanel.jsx'
+import GameHUD from './hud/GameHUD.jsx'
+import AreaLabels from './hud/AreaLabels.jsx'
 import { useSettings } from './store/settings.js'
 
 // Matches the sky horizon at noon (see Clouds.jsx: skyColors). Keeping the
@@ -35,15 +37,23 @@ export default function App() {
         }}
         onCreated={({ gl }) => gl.setClearColor(new THREE.Color(HORIZON_COLOR), 1)}
         dpr={dpr}
-        // Start 45 m above the Tapi, just off the south bank, looking across
-        // the water at the dense riverside old city. The far plane is large
-        // enough for the full OSM city (~27 km) and the camera-following dome.
-        camera={{ position: [-1620, 16, -3170], near: 0.5, far: 16000, fov: 50 }}
+        // Third-person start: on the street just behind the player, looking
+        // east down the road toward the signalised junction ~120 m away, so the
+        // traffic, signals and patrol cars are all in the opening view.
+        // PlayerCamera.jsx trails the player or the active vehicle from here,
+        // and orbit/zoom still work.
+        camera={{ position: [-1325, 7.0, -2936], near: 0.3, far: 16000, fov: 55 }}
         style={{ width: '100%', height: '100%' }}
       >
         <World />
         <PlayerCamera />
       </Canvas>
+
+      {/* District / landmark labels over the 3D scene (toggle in Visuals). */}
+      <AreaLabels />
+
+      {/* Gameplay readout: vehicle, speed, wanted level, offences. */}
+      <GameHUD />
 
       {/* Visuals / quality settings panel (top-left). */}
       <SettingsPanel />

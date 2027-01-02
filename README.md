@@ -297,6 +297,119 @@ calls; a two-level building LOD plus a two-level tree LOD; textures gated per
 preset; a camera-fitted shadow cascade so shadow resolution is spent where the
 player is looking. Medium runs smoothly on a typical integrated-graphics laptop.
 
+## Gameplay
+
+SuratVerse is drivable. You start on foot on Cooper Street beside Surat Castle,
+with a bike and a car parked on the shoulder a few metres away. Everything
+below runs in the same Rapier world as the terrain and the buildings, so the
+vehicles collide with the city like the walking player does.
+
+### Controls
+
+| Key | On foot | In a bike / car |
+| --- | --- | --- |
+| `W` `A` `S` `D` / arrows | walk (camera-relative) | throttle · steer left · brake/reverse · steer right |
+| `Shift` | run | full throttle |
+| `Space` | — | brake |
+| `1` | get off the current vehicle | — |
+| `2` | get on the **bike** | switch to the bike |
+| `3` | get on the **car** | switch to the car |
+| `F` | enter the nearest vehicle (within 6.5 m) | get out next to it |
+| mouse drag / wheel | orbit · pan · zoom — always available | same |
+
+The camera trails whatever you are controlling: the orbit **target** glides to
+the player or the active vehicle with smooth damping while your chosen orbit
+angle and zoom are preserved, so you can look around (or zoom out to the whole
+city) mid-drive without the camera snapping back. Orbit is clamped above the
+horizon and above the terrain so low angles never clip into the river bank.
+
+The lower-left HUD shows the current mode, speed (km/h), the speed limit, the
+wanted level (★), the offence count and whether the police are clear, have
+spotted you, or are pursuing. When you are on foot next to a vehicle it prompts
+`F`.
+
+### Vehicles — `src/player/Vehicles.jsx`
+
+Two drivable vehicles on an arcade-but-weighted model: a longitudinal model
+(throttle → acceleration → drag and rolling resistance → braking), a lateral
+model (steering rate scaled by speed), and a critically damped suspension
+spring that gives the body its bounce, pitch under braking and squat under
+throttle.
+
+| | top speed | accel | steering | character |
+| --- | --- | --- | --- | --- |
+| **Bike** | 34 m/s (122 km/h) | 9.5 m/s² | 2.6 rad/s | light, quick to turn, leans up to ~30° into corners |
+| **Car** | 40 m/s (144 km/h) | 7.5 m/s² | 1.45 rad/s | heavier, stabler at speed, weight transfer on the nose |
+
+Both are kinematic Rapier bodies with a cuboid collider, so they slide along
+building walls instead of clipping through them, follow the terrain height
+field, and bog down if you drive into the Tapi.
+
+### Traffic signals — `src/world/TrafficSignals.jsx`
+
+Signals are placed at the 18 busiest crossings of major roads within 1.5 km of
+the start, taken from the OSM road network (`src/game/roadnet.js` clusters
+polyline crossings into junctions). Each one is a pole on the verge — not in the
+middle of the crossing — with a 2.5 m head facing the road. The cycle is fixed
+and identical everywhere, with a per-signal offset so a street of junctions
+flows instead of all turning red together:
+
+```
+green 9 s  →  amber 2.5 s  →  red 9 s  →  repeat   (2.6 s offset per signal)
+```
+
+The lamps are unlit, per-instance-coloured spheres, so a red light reads as a
+red dot from 150 m down the street instead of being washed out by the sun. All
+of the poles, heads and lamp triples are three instanced meshes — the whole
+signal network is a handful of draw calls.
+
+**AI traffic** (14 cars, `MAX_AI_TRAFFIC`) drives the same lane data, keeps to
+the left, and eases to a stop for red and amber signals ahead of it. Cars more
+than 1.2 km from the player are frozen and scaled away, and the whole fleet is
+one instanced mesh.
+
+### Police — `src/agents/Police.jsx`
+
+Five patrol cars (`MAX_POLICE`) spawn on the major roads nearest the start and
+drive lane by lane, flashing their beacons. Traffic offences are detected in the
+vehicle loop and pushed to the police through a queue:
+
+- **Speeding** — over 12 m/s (43 km/h).
+- **Running a red light** — crossing a signal that is red.
+- **Wrong side** — facing against the flow on a two-way street.
+
+An officer within 900 m witnesses the offence: the wanted level rises (`+0.45`
+speeding, `+0.8` red light, `+0.55` wrong side, capped at 5★), the offence count
+goes up, and the HUD shows a red warning banner. After **3.5 s** of the player
+staying spotted, every officer within 1.4 km joins the pursuit. They drive
+straight at you at 27 m/s and stop ~9 m away — no ramming, no shooting. If you
+get more than 650 m away and stay there for **9 s**, they give up, return to
+patrol, and the wanted level decays (0.015★/s while pursued, 0.075★/s once
+clear) until it hits zero.
+
+### Area labels — `src/hud/AreaLabels.jsx`
+
+District and landmark names are drawn as a DOM overlay above the 3D scene:
+Old City, Athwa, Adajan, Vesu and Piplod from their real centres, plus Surat
+Castle, Dutch Garden, Sarthana Nature Park, Dumas Beach and ISKCON Temple from
+the OSM landmark data. Each frame the anchor is projected through the render
+camera; labels fade in as you come within 1.6 km, fade out between 2.4 km and
+3.2 km, hide when behind the camera, and the nearest labels claim their space
+first so text never overlaps. Toggle them under **Visuals → Area labels**.
+
+### Shared state and adding agents — `src/store/game.js`
+
+One zustand store holds the HUD state (`mode`, `wanted`, `offenses`, `chase`,
+`spotted`, `warning`) and a mutable `runtime` object holds the per-frame data
+(`playerPos`, `speed`, `vehiclePos`, `signals`, `police`, `traffic`,
+`offenceQueue`). Agents read and write `runtime` at frame rate and only push to
+the store when something the HUD shows changes, so a 60 fps drive never
+re-renders the React tree. A new agent only needs to: read `runtime.playerPos`,
+write its own record into `runtime`, and (if it is a law-enforcement agent)
+consume `runtime.offenceQueue`. Per-frame allocations are avoided with
+module-level scratch vectors, and the police and traffic fleets are capped and
+distance-culled.
+
 ## Project structure
 
 ```
@@ -316,11 +429,26 @@ src/
 │   ├── SunLight.jsx       # Two-cascade directional sun
 │   ├── sunDisc.js         # Sun billboard handle for the god-ray pass
 │   ├── Particles.jsx      # Dust, birds, smoke
+│   ├── TrafficSignals.jsx # Signalised junctions (instanced) + AI traffic
 │   └── PostFX.jsx         # Bloom, N8AO, DoF, grain, CA, vignette, tone mapping, AA
-├── player/       # Player / camera controls
-├── store/        # Global state (zustand): quality presets
-├── hud/          # Heads-up display elements (settings panel)
+├── player/       # Player, drivable vehicles and the follow camera
+│   ├── PlayerController.jsx # Walking, vehicle enter/exit, input
+│   ├── Vehicles.jsx         # Bike and car: drive model, meshes, offences
+│   └── PlayerCamera.jsx     # Orbit camera that trails the player/vehicle
+├── store/        # Global state (zustand): quality presets, settings, game state
+│   ├── game.js          # Mode, speed, wanted level, offences + frame `runtime`
+│   ├── settings.js      # Quality presets and visual toggles
+│   └── world.js         # World readiness, colliders, water level
+├── hud/          # Heads-up display
+│   ├── SettingsPanel.jsx    # Visuals panel (quality, effects, area labels)
+│   ├── GameHUD.jsx          # Speed, vehicle, wanted level, offences
+│   └── AreaLabels.jsx       # District / landmark labels
+├── game/         # Gameplay systems shared by modules
+│   ├── roadnet.js       # Road network, lanes, intersections, nearest road
+│   ├── collide.js       # Building collider grid + move resolution
+│   └── worldData.js     # Cached city data + road network loading
 └── agents/       # AI agents that live in the world
+    └── Police.jsx       # Patrol cars, witnessing, pursuit, wanted level
 ```
 
 ## Tech stack

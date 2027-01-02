@@ -21,7 +21,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
-import { Html } from '@react-three/drei'
 import { WaterSurface } from './Water.jsx'
 import {
   initTerrain,
@@ -700,23 +699,6 @@ export default function SuratMap() {
             <sphereGeometry args={[1.1, 12, 12]} />
             <meshStandardMaterial color="#d32f2f" roughness={0.5} />
           </mesh>
-          <Html position={[0, 16, 0]} center distanceFactor={250} occlude={false}>
-            <div
-              style={{
-                whiteSpace: 'nowrap',
-                background: 'rgba(20,20,20,0.75)',
-                color: '#fff',
-                fontSize: '12px',
-                fontFamily: 'sans-serif',
-                padding: '2px 6px',
-                borderRadius: '4px',
-                pointerEvents: 'none',
-              }}
-            >
-              {lm.name}
-              {lm.approximate ? ' *' : ''}
-            </div>
-          </Html>
         </group>
       ))}
     </group>

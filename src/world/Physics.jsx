@@ -164,7 +164,7 @@ function mulberry(seed) {
   }
 }
 
-export default function PhysicsLayer() {
+export default function PhysicsLayer({ children }) {
   const enabled = useSettings((s) => s.physicsEnabled)
   const ready = useWorldStore((s) => s.ready)
   const colliders = useWorldStore((s) => s.colliders)
@@ -176,6 +176,9 @@ export default function PhysicsLayer() {
       <TerrainCollider />
       <BuildingColliders boxes={colliders} />
       <TestProps />
+      {/* Gameplay: the player, vehicles, police and AI traffic all live in this
+          same Rapier world (they are kinematic bodies inside it). */}
+      {children}
     </Physics>
   )
 }
